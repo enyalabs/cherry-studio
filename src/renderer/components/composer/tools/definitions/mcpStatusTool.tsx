@@ -12,6 +12,7 @@ import { type QuickPanelListItem, useQuickPanel } from '@renderer/components/Qui
 import { openResourceEditDialog } from '@renderer/components/resourceCatalog/dialogs/ResourceEditDialogEventHost'
 import { useAgent } from '@renderer/hooks/agent/useAgent'
 import { useAgentMutationsById, useAssistantMutationsById } from '@renderer/hooks/resourceCatalog'
+import { useIsMcpServerSupported } from '@renderer/hooks/useIsMcpServerSupported'
 import { useMcpRuntimeStatusMap } from '@renderer/hooks/useMcpRuntimeStatus'
 import { useMcpServers } from '@renderer/hooks/useMcpServer'
 import { openRoute } from '@renderer/services/mainWindowNavigation'
@@ -303,7 +304,11 @@ export const McpStatusComposerRuntime = ({ context }: { context: McpStatusToolCo
   const mode =
     scope === TopicType.Chat ? (assistant ? (assistant.settings?.mcpMode ?? DEFAULT_MCP_MODE) : 'disabled') : undefined
   const dataEnabled = dataRequested && (scope === TopicType.Session || mode !== 'disabled')
-  const { mcpServers, isLoading: isMcpServersLoading } = useMcpServers(undefined, { enabled: dataEnabled })
+  const { mcpServers: allMcpServers, isLoading: isMcpServersLoading } = useMcpServers(undefined, {
+    enabled: dataEnabled
+  })
+  const isMcpServerSupported = useIsMcpServerSupported()
+  const mcpServers = useMemo(() => allMcpServers.filter(isMcpServerSupported), [allMcpServers, isMcpServerSupported])
   const mcpStatuses = useMcpRuntimeStatusMap(mcpServers)
   const { agent } = useAgent(scope === TopicType.Session ? (session?.agentId ?? null) : null)
   const { updateAssistant } = useAssistantMutationsById(assistant?.id ?? '')

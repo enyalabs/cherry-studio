@@ -28,6 +28,7 @@ import * as z from 'zod'
 
 import { application } from '@application'
 import { mcpServerService } from '@data/services/McpServerService'
+import { isMcpServerSupportedHere } from '@data/services/mcpServerSupport'
 import { loggerService } from '@logger'
 import { logAiFailure } from '@main/ai/errorReporting'
 import { createBuiltinMcpEndpoint, resolveBuiltinExternalMcpServer } from '@main/ai/mcp/servers/factory'
@@ -614,9 +615,11 @@ export class McpRuntimeService extends BaseService {
     signal?.throwIfAborted()
     if (this.stopping || this.isStopped || this.isDestroyed) throw new Error('MCP runtime is stopping')
     if (this.removedServerIds.has(server.id)) throw new Error(`MCP server ${server.name} has been removed`)
-    if (!server.isActive) {
+    if (!server.isActive || !isMcpServerSupportedHere(server)) {
       this.setServerStatus(server.id, 'disabled')
-      throw new McpConfigurationError(`MCP server ${server.name} is disabled`)
+      throw new McpConfigurationError(
+        `MCP server ${server.name} is ${server.isActive ? 'not supported on this system' : 'disabled'}`
+      )
     }
 
     const serverKey = this.getServerKey(server)
@@ -1132,6 +1135,8 @@ export class McpRuntimeService extends BaseService {
 
   public async listPrompts(serverId: string, cacheMode: CacheMode = 'use'): Promise<McpPrompt[]> {
     const server = this.getServerById(serverId)
+    // Pickers list prompts of every linked server; one this system cannot run has none.
+    if (!isMcpServerSupportedHere(server)) return []
     try {
       const prompts = await (await this.getOrCreateConnection(server, null)).listPrompts(cacheMode)
       return prompts.map((prompt) => ({
@@ -1199,6 +1204,7 @@ export class McpRuntimeService extends BaseService {
 
   public async listSkills(serverId: string, signal?: AbortSignal): Promise<McpSkillEntry[]> {
     const server = this.getServerById(serverId)
+    if (!isMcpServerSupportedHere(server)) return []
     return this.withSkillConnection(serverId, signal, async (connection, requestSignal) =>
       (await connection.listSkills({ signal: requestSignal, timeoutMs: resolveMcpRequestOptions(server).timeout })).map(
         (skill) => ({ ...skill, serverId, serverName: server.name })
@@ -1224,7 +1230,7 @@ export class McpRuntimeService extends BaseService {
     list: (connection: McpConnection) => Promise<T[]>
   ) {
     const server = this.getServerById(serverId)
-    if (!server.isActive) return []
+    if (!server.isActive || !isMcpServerSupportedHere(server)) return []
     try {
       const entries = await list(await this.getOrCreateConnection(server, null))
       return entries.map((entry) => ({ ...entry, serverId: server.id, serverName: server.name }))
@@ -1684,6 +1690,11 @@ export class McpRuntimeService extends BaseService {
 
   public async restartServer(serverId: string, requestContext?: McpInteractionContext | null): Promise<void> {
     const server = this.getServerById(serverId)
+    // Never connected on this system, so there is nothing to restart and no failure to report.
+    if (!isMcpServerSupportedHere(server)) {
+      this.setServerStatus(server.id, 'disabled')
+      return
+    }
     const catalog = application.get('McpCatalogService')
     catalog.clearSharedToolsCache(server.id)
     const closing = this.closeConnectionsForServer(server.id)

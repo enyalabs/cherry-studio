@@ -39,6 +39,8 @@ const connectionFactoryMocks = vi.hoisted(() => ({
   createExternal: vi.fn(),
   authorizeExternalScope: vi.fn()
 }))
+const support = vi.hoisted(() => ({ supported: true }))
+vi.mock('@data/services/mcpServerSupport', () => ({ isMcpServerSupportedHere: () => support.supported }))
 
 vi.mock('@application', async () => {
   const { mockApplicationFactory } = await import('@test-mocks/main/application')
@@ -280,6 +282,30 @@ describe('McpRuntimeService connection ownership', () => {
     getByIdMock.mockReturnValue(server)
     await service.stopServer(server.id)
     expect(service.getConnectedServerInstructions(server.id)).toBeUndefined()
+  })
+
+  it('never connects a server this machine cannot run and reports it disabled', async () => {
+    const service = new McpRuntimeService()
+    support.supported = false
+    const create = vi.spyOn(service as any, 'createConnection')
+    try {
+      await expect(service.listTools(server.id)).rejects.toThrow('not supported on this system')
+      await expect(service.listResources(server.id)).resolves.toEqual([])
+      await expect(service.listResourceTemplates(server.id)).resolves.toEqual([])
+      // Pickers list these for every linked server, so they answer empty without trying the gate and logging.
+      const connect = vi.spyOn(service as any, 'getOrCreateConnection')
+      await expect(service.listPrompts(server.id)).resolves.toEqual([])
+      await expect(service.listSkills(server.id)).resolves.toEqual([])
+      // Saving its settings page restarts it; that must not turn the status into an error.
+      await expect(service.restartServer(server.id)).resolves.toBeUndefined()
+      expect(connect).not.toHaveBeenCalled()
+      expect(create).not.toHaveBeenCalled()
+      expect(MockMainCacheServiceUtils.getSharedCacheValue(`mcp.status.${server.id}`)).toMatchObject({
+        state: 'disabled'
+      })
+    } finally {
+      support.supported = true
+    }
   })
 
   it('answers capability queries with an empty list once the server is disabled', async () => {
