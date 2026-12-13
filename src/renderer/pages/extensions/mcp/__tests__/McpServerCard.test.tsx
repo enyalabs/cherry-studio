@@ -2,6 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
+import type * as McpServerHooks from '@renderer/hooks/useMcpServer'
 import { popup } from '@renderer/services/popup'
 import { toast } from '@renderer/services/toast'
 import type { McpServer } from '@shared/data/types/mcpServer'
@@ -15,8 +16,26 @@ const mocks = vi.hoisted(() => ({
     state: 'disabled' | 'connecting' | 'connected' | 'error'
     lastError?: string
     authRequired?: boolean
-  }
+  },
+  update: vi.fn()
 }))
+
+vi.mock('@renderer/hooks/useMcpServer', async (importOriginal) => {
+  const actual = await importOriginal<typeof McpServerHooks>()
+  return {
+    ...actual,
+    useMcpServerMutations: (id: string) => {
+      const mutations = actual.useMcpServerMutations(id)
+      return {
+        ...mutations,
+        updateMcpServer: (...args: Parameters<typeof mutations.updateMcpServer>) => {
+          mocks.update(...args)
+          return mutations.updateMcpServer(...args)
+        }
+      }
+    }
+  }
+})
 
 vi.mock('@renderer/ipc', () => ({
   ipcApi: { request: mocks.request }
@@ -110,5 +129,32 @@ describe('McpServerCard', () => {
     expect(mocks.request).toHaveBeenCalledWith('mcp.server.remove', { serverId: 'server-1' })
     expect(mocks.invalidate).toHaveBeenCalledWith('/mcp-servers')
     expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it('asks for calendar access before enabling Apple Calendar while access is undetermined', async () => {
+    let answer: (status: string) => void = () => {}
+    mocks.request.mockReset().mockImplementation(async (route: string) => {
+      if (route === 'system.mac.calendar_access_status') return 'not-determined'
+      if (route === 'system.mac.request_calendar_access') return new Promise<string>((resolve) => (answer = resolve))
+      return null
+    })
+    const server: McpServer = {
+      id: 'apple-calendar-id',
+      name: '@cherry/apple-calendar',
+      type: 'stdio',
+      command: 'cherry-apple-calendar',
+      installSource: 'builtin',
+      isActive: false
+    }
+    const user = userEvent.setup()
+    render(<McpServerCard server={server} onEdit={vi.fn()} />)
+
+    await user.click(screen.getByRole('switch'))
+
+    // The server is enabled whatever the answer, and only after the prompt is answered.
+    await waitFor(() => expect(mocks.request).toHaveBeenCalledWith('system.mac.request_calendar_access'))
+    expect(mocks.update).not.toHaveBeenCalled()
+    answer('denied')
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledWith({ body: { isActive: true } }))
   })
 })
