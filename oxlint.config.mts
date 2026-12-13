@@ -73,6 +73,7 @@ export default defineConfig({
     'src/renderer/ui/**',
     'packages/**/dist',
     'native/system-speech/dist',
+    'native/apple-calendar/dist',
     'scripts/data-classify/**',
     '.conductor/**',
     'src/renderer/routeTree.gen.ts',
