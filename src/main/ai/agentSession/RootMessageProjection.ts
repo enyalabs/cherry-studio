@@ -157,10 +157,11 @@ export class RootMessageProjection {
       .entries(this.sourcePartReader(replyId), this.storedFactsReader(replyId))
       .map((entry) => entry.payload)
     const scan = hasTaskPlanToolPart(currentParts)
-    if (!scan.hasAny) return undefined
+    const hasSyntheticPlan = ledger.hasTaskPlan()
+    if (!scan.hasAny && !hasSyntheticPlan) return undefined
 
     const projector = createTaskPlanProjector()
-    if (scan.hasIncrementalLedger) {
+    if (scan.hasIncrementalLedger || hasSyntheticPlan) {
       for (const [earlierId, entry] of this.replies) {
         if (earlierId === replyId) break
         let earlierParts: readonly Part[]
@@ -185,8 +186,16 @@ export class RootMessageProjection {
     }
 
     const outcome = projector.applyMessage(replyId, currentParts)
-    if (outcome.writer !== 'tool' || outcome.entries === undefined) return undefined
-    return ledger.syncTaskPlan(outcome.entries, this.singlePartReader(replyId))
+    if (outcome.writer === 'tool' && outcome.entries !== undefined) {
+      return ledger.syncTaskPlan(outcome.entries, this.singlePartReader(replyId))
+    }
+    if (hasSyntheticPlan) {
+      const priorToolEntries = outcome.writer === 'none' ? projector.currentToolEntries() : undefined
+      return priorToolEntries !== undefined
+        ? ledger.syncTaskPlan(priorToolEntries, this.singlePartReader(replyId))
+        : ledger.clearTaskPlan(this.singlePartReader(replyId))
+    }
+    return undefined
   }
 
   private singlePartReader(messageId: string) {

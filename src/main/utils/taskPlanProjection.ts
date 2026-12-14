@@ -199,6 +199,11 @@ function applyTaskLedgerPart(
   const output = getTaskControlOutput(part, canonical)
 
   if (toolName === 'TaskCreate') {
+    if (part.state !== 'output-available' && part.state !== 'input-available') return false
+    const inputRecord = isPlainRecord(input) ? input : {}
+    if (part.state === 'input-available' && !getTaskTitle(inputRecord) && !getTaskActiveText(inputRecord)) {
+      return false
+    }
     const currentPlanCompleted =
       taskMap.size > 0 && Array.from(taskMap.values()).every((task) => task.status === 'completed')
     const currentPlanFromEarlierMessage =
@@ -218,7 +223,6 @@ function applyTaskLedgerPart(
       state.planMessageId = messageId
     }
 
-    const inputRecord = isPlainRecord(input) ? input : {}
     const outputRecord = isPlainRecord(output) ? output : {}
     const outputTask = isPlainRecord(outputRecord.task) ? outputRecord.task : undefined
     const outputTextId =
@@ -238,21 +242,26 @@ function applyTaskLedgerPart(
   }
 
   if (toolName === 'TaskUpdate') {
+    if (part.state !== 'output-available' && part.state !== 'input-available') return false
     const inputRecord = isPlainRecord(input) ? input : {}
-    const id = getTaskId(inputRecord) ?? (isPlainRecord(output) ? getTaskId(output) : undefined) ?? fallbackId
+    const explicitId = getTaskId(inputRecord) ?? (isPlainRecord(output) ? getTaskId(output) : undefined)
+    const id = explicitId ?? fallbackId
     const taskStatus = inputRecord.status ?? (isPlainRecord(output) ? output.status : undefined)
     if (isDeletedTaskStatus(taskStatus)) {
-      if (part.state !== 'output-available') return true
+      if (part.state !== 'output-available') return false
       const deleted = (isPlainRecord(output) && output.success === true) || output === `Updated task #${id} deleted`
-      if (!deleted) return true
+      if (!deleted) return false
       taskMap.delete(id)
       state.currentPlanTaskIds?.delete(id)
       return true
     }
     const existing = taskMap.get(id)
     const status = normalizeTaskStatus(inputRecord.status)
-    const content = getTaskTitle(inputRecord, existing?.content ?? id) ?? existing?.content ?? id
-    const activeForm = getTaskActiveText(inputRecord) ?? existing?.activeForm
+    const explicitTitle = getTaskTitle(inputRecord)
+    const explicitActiveText = getTaskActiveText(inputRecord)
+    if (!explicitId && !status && !explicitTitle && !explicitActiveText) return false
+    const content = explicitTitle ?? existing?.content ?? id
+    const activeForm = explicitActiveText ?? existing?.activeForm
     taskMap.set(id, {
       id,
       content,
@@ -338,8 +347,13 @@ export function createTaskPlanProjector() {
   let snapshotEntries: LocalAgentPlanEntry[] | undefined
   let isNativePlanOwner = false
   let activeNativePlanId: string | undefined
+  let hasToolWriter = false
 
   return {
+    currentToolEntries(): LocalAgentPlanEntry[] | undefined {
+      if (!hasToolWriter || isNativePlanOwner) return undefined
+      return snapshotEntries ?? Array.from(ledgerState.tasks.values())
+    },
     applyMessage(messageId: string, parts: readonly CherryMessagePart[]): AppliedTaskPlanMessage {
       let writer: 'tool' | 'native' | 'none' = 'none'
 
@@ -387,6 +401,7 @@ export function createTaskPlanProjector() {
             snapshotEntries = entries
             isNativePlanOwner = false
             activeNativePlanId = undefined
+            hasToolWriter = true
             writer = 'tool'
           }
           continue
@@ -396,6 +411,7 @@ export function createTaskPlanProjector() {
           snapshotEntries = undefined
           isNativePlanOwner = false
           activeNativePlanId = undefined
+          hasToolWriter = true
           writer = 'tool'
         }
       }

@@ -993,27 +993,57 @@ export class ReplyLedger {
     return true
   }
 
-  syncTaskPlan(
-    entries: LocalAgentPlanEntry[],
-    readSingleStored: (partId: MessagePartId) => Part | undefined
-  ): AcceptedRootPart | undefined {
-    const next: HostDataPart = {
-      type: 'data-agent-plan',
-      id: SYNTHETIC_TASK_PLAN_DATA_ID,
-      data: { entries }
-    }
-    const previous = this.extraOrder
+  private findTaskPlanSlot() {
+    return this.extraOrder
       .map((id) => this.slots.get(id)!)
       .find((entry) => {
         const { type, dataId } = sourcePartFacts(entry)
         return type === 'data-agent-plan' && dataId === SYNTHETIC_TASK_PLAN_DATA_ID
       })
+  }
+
+  private reconcileTaskPlan(
+    next: HostDataPart,
+    readSingleStored: (partId: MessagePartId) => Part | undefined
+  ): AcceptedRootPart | undefined {
+    const previous = this.findTaskPlanSlot()
     if (previous) {
       const current = previous.value.kind === 'live' ? previous.value.payload : readSingleStored(previous.partId)
       if (isDeepStrictEqual(current, next)) return undefined
       return this.putDataPart(next)
     }
     return this.addDataPart(next)
+  }
+
+  hasTaskPlan(): boolean {
+    return this.findTaskPlanSlot() !== undefined
+  }
+
+  syncTaskPlan(
+    entries: LocalAgentPlanEntry[],
+    readSingleStored: (partId: MessagePartId) => Part | undefined
+  ): AcceptedRootPart | undefined {
+    return this.reconcileTaskPlan(
+      {
+        type: 'data-agent-plan',
+        id: SYNTHETIC_TASK_PLAN_DATA_ID,
+        data: { entries }
+      },
+      readSingleStored
+    )
+  }
+
+  clearTaskPlan(readSingleStored: (partId: MessagePartId) => Part | undefined): AcceptedRootPart | undefined {
+    const previous = this.findTaskPlanSlot()
+    if (!previous) return undefined
+    return this.reconcileTaskPlan(
+      {
+        type: 'data-agent-plan',
+        id: SYNTHETIC_TASK_PLAN_DATA_ID,
+        data: { removed: true }
+      },
+      readSingleStored
+    )
   }
 
   hasToolCall(toolCallId: ToolCallId): boolean {
