@@ -73,7 +73,7 @@ function ComposerNotice({ live, children }: { live?: boolean; children: ReactNod
       style={{ paddingLeft: sidePaddingPx + railGutterPx, paddingRight: sidePaddingPx + railGutterPx }}>
       <div
         role={live ? 'status' : undefined}
-        className="pointer-events-auto mb-2 flex items-center gap-2.5 rounded-xl border border-border px-3 py-2.5 text-[13px]">
+        className="pointer-events-auto mb-2 flex items-center gap-2.5 rounded-xl border border-border bg-background px-3 py-2.5 text-[13px]">
         {children}
       </div>
     </NarrowLayout>
