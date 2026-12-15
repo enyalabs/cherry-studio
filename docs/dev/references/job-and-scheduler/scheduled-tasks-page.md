@@ -6,6 +6,7 @@ sources:
   - src/renderer/pages/agents/components/ScheduledTaskViews.tsx
   - src/renderer/pages/agents/components/ScheduledTaskRuns.tsx
   - src/renderer/pages/agents/components/ScheduledTaskConversation.tsx
+  - src/renderer/components/ScheduledTask/BoundConversationDelete.tsx
   - src/renderer/hooks/agent/useTaskRuns.ts
   - src/renderer/components/app/sidebarIcons.tsx
   - src/main/data/services/AgentTaskService.ts
@@ -57,6 +58,8 @@ The conversation a task uses shows the task's state in three places, and each re
 - The header offers Scheduled task, which opens the task on this page.
 - Above the composer, a run in progress says how long it has run and that its result comes to this conversation; a queued run says it is about to run. A paused or missed task says that it is paused and offers Manage task.
 - Each report starts with a marker that names its task and time, with View run, which opens that run on this page.
+
+Archiving or permanently deleting the conversation from the conversation list or history asks whether to delete its task too; the option starts unchecked. A kept task's next run creates and binds a new conversation. A deleted task goes as it would from this page, and restoring the conversation brings back only the conversation. Deleting several conversations at once, a working directory group, or an Agent does not ask.
 
 ## Read and command boundaries
 

@@ -6,6 +6,7 @@ sources:
   - src/renderer/pages/agents/components/ScheduledTaskViews.tsx
   - src/renderer/pages/agents/components/ScheduledTaskRuns.tsx
   - src/renderer/pages/agents/components/ScheduledTaskConversation.tsx
+  - src/renderer/components/ScheduledTask/BoundConversationDelete.tsx
   - src/renderer/hooks/agent/useTaskRuns.ts
   - src/renderer/components/app/sidebarIcons.tsx
   - src/main/data/services/AgentTaskService.ts
@@ -57,6 +58,8 @@ sources:
 - 顶栏提供“定时任务”按钮，在本页打开该任务。
 - 输入框上方：运行进行中时，说明已运行多久，结果会发到这个对话；排队中的运行说明即将运行。任务暂停或错过时，说明任务已暂停，并提供“管理任务”。
 - 每份报告前有标记，写明任务和时间，并提供“查看运行”，在本页打开这次运行。
+
+从对话列表或历史记录归档或永久删除该对话时，会询问是否同时删除它的任务，该选项默认不勾选。保留的任务下次运行时会新建并绑定一个对话。删除的任务与在本页删除效果相同，恢复对话时只恢复对话本身。批量删除多个对话、删除工作目录分组或删除智能体时不会询问。
 
 ## 读取与命令边界
 
