@@ -15,6 +15,10 @@ import type { AbsoluteFilePath } from '@shared/types/file'
 import AgentChat from '../AgentChat'
 import type * as ResourceTabsModule from '../components/AgentRightPane/AgentResourceTabs'
 
+vi.mock('../components/ScheduledTaskConversation', () => ({
+  TaskConversationButton: () => null,
+  TaskConversationNotice: () => null
+}))
 vi.mock('../components/AgentRightPane/AgentResourceTabs', async (importActual) => ({
   ...(await importActual<typeof ResourceTabsModule>()),
   AgentResourceTabs: () => null

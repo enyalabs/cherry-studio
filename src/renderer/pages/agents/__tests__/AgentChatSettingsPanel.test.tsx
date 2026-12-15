@@ -65,6 +65,10 @@ const agentSessionRefreshMock = vi.hoisted(() => vi.fn())
 const citationsPanelModuleLoads = vi.hoisted(() => ({ value: 0 }))
 
 // Tool-approval responses now go through ipcApi.request('ai.tool.respond_approval', …).
+vi.mock('../components/ScheduledTaskConversation', () => ({
+  TaskConversationButton: () => null,
+  TaskConversationNotice: () => null
+}))
 vi.mock('@renderer/ipc', () => ({
   ipcApi: {
     request: (route: string, input: unknown) => {

@@ -1,5 +1,5 @@
 import dayjs from 'dayjs'
-import { LoaderCircle } from 'lucide-react'
+import { AlarmClock, ArrowUpRight, LoaderCircle } from 'lucide-react'
 import type { FC } from 'react'
 import React, { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -434,9 +434,9 @@ const ScheduledRunReportMarker: FC<{
     time: dayjs(scheduledRun.firedAt).format('MM/DD HH:mm')
   })
   return (
-    <div data-testid="scheduled-run-report-marker" className="my-1 flex w-full flex-col items-center">
-      <div className="flex w-full min-w-0 items-center gap-2 text-xs text-muted-foreground">
-        <span aria-hidden className="h-0 min-w-6 flex-1 border-t border-dashed border-border-subtle" />
+    <div data-testid="scheduled-run-report-marker" className="my-1 flex w-full flex-col items-start">
+      <div className="flex max-w-full min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+        <AlarmClock aria-hidden className="size-3.5 shrink-0" />
         <span className="min-w-0 truncate">{label}</span>
         {failed && (
           <Tooltip content={delivery.error?.message ?? label}>
@@ -451,7 +451,7 @@ const ScheduledRunReportMarker: FC<{
           <Button
             variant="ghost"
             size="sm"
-            className="shrink-0"
+            className="h-6 shrink-0 gap-0.5 px-1.5 text-xs font-normal text-muted-foreground"
             onClick={() =>
               void navigateToRoute({
                 path: '/app/scheduled-tasks',
@@ -459,9 +459,9 @@ const ScheduledRunReportMarker: FC<{
               })
             }>
             {t('agent.session_delivery.scheduled_run.open')}
+            <ArrowUpRight aria-hidden className="size-3" />
           </Button>
         )}
-        <span aria-hidden className="h-0 min-w-6 flex-1 border-t border-dashed border-border-subtle" />
       </div>
       <UserMessageNotice message={message} />
     </div>

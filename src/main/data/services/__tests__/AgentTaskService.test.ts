@@ -106,6 +106,7 @@ describe('AgentTaskService (read side)', () => {
       { endpoint: '/agents/:agentId/tasks', kind: 'projection', entityIds: [TASK_ID] },
       { endpoint: '/agent-tasks/:taskId', entityIds: [TASK_ID] },
       { endpoint: '/agents/:agentId/tasks/:taskId', entityIds: [TASK_ID] },
+      { endpoint: '/agent-task-conversations', kind: 'membership' },
       { endpoint: '/agent-workspaces', kind: 'membership' }
     ])
   })
@@ -122,6 +123,7 @@ describe('AgentTaskService (read side)', () => {
         { endpoint: '/agents/:agentId/tasks', kind: 'projection', entityIds: [TASK_ID] },
         { endpoint: '/agent-tasks/:taskId', entityIds: [TASK_ID] },
         { endpoint: '/agents/:agentId/tasks/:taskId', entityIds: [TASK_ID] },
+        { endpoint: '/agent-task-conversations', kind: 'membership' },
         {
           endpoint: '/agents/:agentId/tasks/:taskId/logs',
           kind,

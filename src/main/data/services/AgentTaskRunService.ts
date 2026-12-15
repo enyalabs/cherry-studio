@@ -587,7 +587,7 @@ export class AgentTaskRunService {
     }
   }
 
-  /** Unread reports per task, and the tasks with a run still queued or running, newest run first. */
+  /** Unread reports per task, and the tasks with a run still queued or running with its start time, newest first. */
   attention(): AgentTaskRunAttention {
     const db = application.get('DbService').getDb()
     const unread = db
@@ -597,14 +597,16 @@ export class AgentTaskRunService {
       .groupBy(agentTaskRunTable.taskId)
       .all()
     const running = db
-      .select({ taskId: agentTaskRunTable.taskId })
+      .select({ taskId: agentTaskRunTable.taskId, startedAt: agentTaskRunTable.startedAt })
       .from(agentTaskRunTable)
       .where(inArray(agentTaskRunTable.status, [...ACTIVE_AGENT_TASK_RUN_STATUSES]))
       .orderBy(desc(agentTaskRunTable.scheduledAt))
       .all()
     return {
       unread: unread.flatMap((row) => (row.taskId ? [{ taskId: row.taskId, count: row.count }] : [])),
-      running: running.flatMap((row) => (row.taskId ? [{ taskId: row.taskId }] : []))
+      running: running.flatMap(({ taskId, startedAt }) =>
+        taskId ? [{ taskId, startedAt: startedAt === null ? null : new Date(startedAt).toISOString() }] : []
+      )
     }
   }
 

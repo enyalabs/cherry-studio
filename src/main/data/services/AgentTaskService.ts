@@ -217,7 +217,8 @@ function taskReadModelEffects(
     { endpoint: '/agent-tasks', kind, entityIds },
     { endpoint: '/agents/:agentId/tasks', kind, entityIds },
     { endpoint: '/agent-tasks/:taskId', entityIds },
-    { endpoint: '/agents/:agentId/tasks/:taskId', entityIds }
+    { endpoint: '/agents/:agentId/tasks/:taskId', entityIds },
+    { endpoint: '/agent-task-conversations', kind: 'membership' }
   ]
 }
 
@@ -446,6 +447,11 @@ export class AgentTaskService {
     options: ListOptions = {}
   ): { tasks: ScheduledTaskEntity[]; total: number; activeTotal: number } {
     return this.queryTasks({ ...options, agentId })
+  }
+
+  /** Tasks of active Agents that are bound to a conversation. */
+  listBoundTasks(): ScheduledTaskEntity[] {
+    return this.queryTasks({}).tasks.filter((task) => task.reuseSessionId !== null)
   }
 
   /** Cross-agent listing for the settings overview — one scan instead of one per agent. */

@@ -71,6 +71,7 @@ import {
   AgentTaskProgressCapsule,
   useAgentRightPaneActions
 } from './components/AgentRightPane'
+import { TaskConversationButton, TaskConversationNotice } from './components/ScheduledTaskConversation'
 import {
   getUserWorkspaceId,
   type PendingEnvironmentProvision,
@@ -523,6 +524,7 @@ const AgentChat = ({
   const rightPaneTools =
     !centerSurface && (sessionSnapshot || resourcePane) ? (
       <>
+        {sessionSnapshot && <TaskConversationButton sessionId={sessionSnapshot.id} />}
         {resourcePaneCount && <ResourcePaneCountButton {...resourcePaneCount} />}
         <AgentRightPane.Shortcuts
           browserEnabled={!!activeAgent && !activeAgent.disabledTools?.includes(BROWSER_TOOL_GROUP)}
@@ -953,6 +955,7 @@ const AgentChatSessionCenter = ({
 
   const composer = (
     <div className="flex w-full flex-col">
+      {!isMultiSelectMode && <TaskConversationNotice sessionId={session.id} />}
       {!isMultiSelectMode && <AgentTaskProgressCapsule />}
       {checkingRestore ? (
         <p className="px-4 py-3 text-center text-sm text-muted-foreground" role="status">
