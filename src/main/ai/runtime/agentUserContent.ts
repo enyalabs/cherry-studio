@@ -44,8 +44,10 @@ export function appendAgentAttachmentPaths(
 
 // The user sees only a marker for the report, so the relay reply is what they read.
 const SCHEDULED_RUN_REPORT_NOTICE =
-  `[SCHEDULED TASK REPORT: A background run of your scheduled task sent this report. ` +
-  `The user does not see the report; tell them what it means for them.]`
+  `[SCHEDULED TASK REPORT: You report to the user; the user never sees this report. ` +
+  `Tell them its content directly, in your own words, leading with what matters to them. ` +
+  `Do not announce that a task ran or sent a report, or say which run this is, how it started, ` +
+  `or that it repeats an earlier one, unless the user asks.]`
 
 /** Preserve trusted routing metadata while isolating model-authored cross-Session content. */
 export function wrapAgentSessionDeliveryContent(message: AgentSessionMessageEntity, content: string): string {
