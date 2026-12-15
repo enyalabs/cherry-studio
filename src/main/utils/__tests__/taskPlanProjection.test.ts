@@ -349,3 +349,143 @@ describe('main taskPlanProjection', () => {
     expect(explicitClear).toEqual({ writer: 'tool', entries: [] })
   })
 })
+
+describe('historical TaskGet', () => {
+  const task = { id: '7', subject: 'MCV Inspection Detail', status: 'completed' }
+  const get = (output: unknown = { task }, state = 'output-available', parent?: string) =>
+    toolPart('get', 'TaskGet', parent, state, { taskId: '7' }, output)
+  const canonical = (status: 'completed' | 'failed'): CherryMessagePart => ({
+    type: 'dynamic-tool',
+    toolCallId: 'query',
+    toolName: 'lookup',
+    state: 'output-available',
+    input: {},
+    output: 'Task #7: MCV Inspection Detail\nStatus: completed\nDescription: Inspect',
+    callProviderMetadata: {
+      cherry: { transport: 'acp', canonicalTool: { kind: 'task_control', action: 'get', status } }
+    }
+  })
+  const history = (...groups: CherryMessagePart[][]) => {
+    const items = groups.map((parts, index) => ({ id: String(index), role: 'assistant', parts }))
+    synthesizeLegacyHistoryTaskPlans(items)
+    return items.map((item) => item.parts)
+  }
+  const plan = (id: string, content: string, status: string) => ({
+    type: 'data-agent-plan',
+    id: 'task-plan',
+    data: { entries: [{ id, content, status }] }
+  })
+  const create = toolPart(
+    'new',
+    'TaskCreate',
+    undefined,
+    'output-available',
+    { subject: 'New' },
+    { task: { id: '11' } }
+  )
+
+  it.each([get(), canonical('completed')])('projects $toolName results only on history reads', (part) => {
+    expect(hasTaskPlanToolPart([part])).toEqual({ hasAny: false, hasIncrementalLedger: false })
+    expect(createTaskPlanProjector().applyMessage('live', [part])).toEqual({ writer: 'none' })
+    expect(history([part])).toEqual([[part, plan('7', task.subject, 'completed')]])
+  })
+
+  it('ignores unfinished, failed, child and unsupported lookups without deleting existing tasks', () => {
+    const invalid = [
+      ...['input-streaming', 'input-available', 'output-denied', 'output-error'].map((state) => get({ task }, state)),
+      { ...get(), preliminary: true },
+      canonical('failed'),
+      get({ task, isError: true }),
+      get({ task }, 'output-available', 'parent'),
+      get({ task: null }),
+      get('Task not found'),
+      get(task),
+      get(JSON.stringify({ task })),
+      get('Found Task #7: Example\nStatus: completed'),
+      get('Task #7: Example'),
+      get('Task #7: \nStatus: completed'),
+      get({ task: { id: '7', description: 'Inspect', title: 'Example', status: 'completed' } }),
+      get({ task: { ...task, subject: '#7' } }),
+      get({ task: { ...task, status: 'unknown' } }),
+      get({ task: { ...task, status: 'deleted' } })
+    ]
+    const update = toolPart('update', 'TaskUpdate', undefined, 'output-available', { taskId: '7', status: 'pending' })
+    const [, ...results] = history([get()], ...invalid.map((part) => [part]), [update])
+    expect(results).toEqual([...invalid.map((part) => [part]), [update, plan('7', task.subject, 'pending')]])
+  })
+
+  it('respects active snapshots and scoped task membership until a snapshot is cleared', () => {
+    const native: CherryMessagePart = {
+      type: 'data-agent-plan',
+      id: 'acp',
+      data: { entries: [{ id: '1', content: 'Active', status: 'pending' }] }
+    }
+    const todo = dshToolPart('todo', 'todo_write', 'output-available', {
+      todos: [{ content: 'Active', status: 'pending' }]
+    })
+    for (const owner of [native, todo, create]) {
+      expect(history([owner], [get()])[1]).toEqual([get()])
+    }
+    expect(history([native], [{ type: 'data-agent-plan', id: 'acp', data: { removed: true } }], [get()])[2]).toEqual([
+      get(),
+      plan('7', task.subject, 'completed')
+    ])
+  })
+
+  it('keeps historical lookups within the plan created in the same reply', () => {
+    const old = { ...task, status: 'pending' }
+    const current = { id: '11', subject: 'New', status: 'pending' }
+    const other = { id: '8', subject: 'Other', status: 'completed' }
+    const query = get({ task: old })
+    const list = toolPart('list', 'TaskList', undefined, 'output-available', {}, { tasks: [old, current, other] })
+    const saved: CherryMessagePart = {
+      type: 'data-agent-plan',
+      id: 'task-plan',
+      data: { entries: [{ id: '11', content: 'New', status: 'pending' }] }
+    }
+    expect.soft(history([query, create, list])).toEqual([[query, create, list, saved]])
+
+    const later = toolPart('later', 'TaskGet', undefined, 'output-available', { taskId: '8' }, { task: other })
+    expect.soft(history([query, create, saved], [later])).toEqual([[query, create, saved], [later]])
+
+    const update = toolPart(
+      'progress',
+      'TaskGet',
+      undefined,
+      'output-available',
+      { taskId: '11' },
+      {
+        task: { ...current, status: 'in_progress' }
+      }
+    )
+    const next = toolPart(
+      'next',
+      'TaskCreate',
+      undefined,
+      'output-available',
+      { subject: 'Next' },
+      { task: { id: '12' } }
+    )
+    expect(history([create, update, next])[0].at(-1)).toMatchObject({
+      data: {
+        entries: [
+          { id: '11', status: 'in_progress' },
+          { id: '12', status: 'pending' }
+        ]
+      }
+    })
+  })
+
+  it('starts a fresh plan after an unfinished query-only snapshot', () => {
+    const query = get({ task: { ...task, status: 'in_progress' } })
+    expect(history([query], [create])).toEqual([
+      [query, plan('7', task.subject, 'in_progress')],
+      [create, plan('11', 'New', 'pending')]
+    ])
+  })
+
+  it('keeps an existing synthetic plan intact', () => {
+    const saved: CherryMessagePart = { type: 'data-agent-plan', id: 'task-plan', data: { entries: [] } }
+    expect(history([get(), saved])).toEqual([[get(), saved]])
+  })
+})

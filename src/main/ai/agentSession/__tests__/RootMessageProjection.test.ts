@@ -1682,3 +1682,37 @@ it('synthesizes data-agent-plan for live todo_write and cross-turn TaskUpdate af
     }
   })
 })
+
+it('adds TaskGet plans only on repeated history reads and preserves stored part IDs and payloads', () => {
+  const f = fixture()
+  const id = f.reply()
+  const query: CherryUIMessage['parts'][number] = {
+    type: 'dynamic-tool',
+    toolName: 'TaskGet',
+    toolCallId: 'get-7',
+    state: 'output-available',
+    input: { taskId: '7' },
+    output: { task: { id: '7', subject: 'MCV Inspection Detail', status: 'completed', description: 'Inspect' } }
+  }
+  const parts = [query, ...text('', 'Query completed.').parts]
+  f.projection.accept(f.update([{ id: 'source', role: 'assistant', parts }]), id)
+  expect(f.projection.parts(id)).toMatchObject(parts)
+  f.save(id)
+  const stored = () => messages.getStoredMessageParts(f.sessionId, id)
+  const before = stored()
+  expect(before.map((row) => row.payload)).toMatchObject(parts)
+  const read = () =>
+    messages.listSessionMessages(f.sessionId, { deferToolOutputs: true }).items.find((item) => item.id === id)?.data
+      .parts
+  const first = read()
+  expect(first).toMatchObject([
+    ...parts,
+    {
+      type: 'data-agent-plan',
+      id: 'task-plan',
+      data: { entries: [{ id: '7', content: 'MCV Inspection Detail', status: 'completed' }] }
+    }
+  ])
+  expect(read()).toEqual(first)
+  expect(JSON.stringify(stored())).toBe(JSON.stringify(before))
+})

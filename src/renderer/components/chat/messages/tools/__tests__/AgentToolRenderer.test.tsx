@@ -131,6 +131,7 @@ vi.mock('@renderer/components/icons/LoadingIcon', () => ({
 describe('AgentExecutionTimeline', () => {
   // Mock translations for tools
   const mockTranslations: Record<string, string> = {
+    'common.completed': 'Completed',
     'message.tools.labels.bash': 'Bash',
     'message.tools.labels.readFile': 'Read File',
     'message.tools.labels.todoWrite': 'Todo Write',
@@ -432,6 +433,53 @@ describe('AgentExecutionTimeline', () => {
 
       expect(screen.getAllByText('Release plan')).toHaveLength(1)
       expect(screen.getAllByText('Run the focused tests')).toHaveLength(1)
+    })
+
+    it.each(['legacy', 'canonical'])('shows %s TaskGet results with lazy details', (source) => {
+      const view = createToolResponse({
+        tool: { name: 'TaskGet' },
+        status: 'done',
+        arguments: { taskId: '7' },
+        ...(source === 'legacy'
+          ? {
+              response: {
+                task: {
+                  id: '7',
+                  subject: 'MCV Inspection Detail',
+                  status: 'completed',
+                  description: 'Inspect the details'
+                }
+              }
+            }
+          : {
+              canonicalTool: { kind: 'task_control', action: 'get', taskId: '7' },
+              response: 'Task #7: MCV Inspection Detail\nStatus: completed\nDescription: Inspect the details'
+            })
+      })
+      render(<AgentExecutionTimeline view={view} />)
+      expect(screen.getByText('Task 7 · MCV Inspection Detail')).toBeVisible()
+      expect(screen.getByText('Completed')).toBeVisible()
+      expect(screen.queryByText('Inspect the details')).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button'))
+      expect(screen.getByTestId('collapse-content-TaskGet')).toHaveTextContent('Inspect the details')
+    })
+
+    it('retains the TaskGet target for missing tasks and exposes only non-empty details', () => {
+      const query = (response: unknown) => (
+        <AgentExecutionTimeline
+          view={createToolResponse({ tool: { name: 'TaskGet' }, status: 'done', arguments: { taskId: '7' }, response })}
+        />
+      )
+      const { rerender } = render(query({ task: null }))
+      expect(screen.getByText('Task 7')).toBeVisible()
+      expect(screen.queryByRole('button', { expanded: false })).not.toBeInTheDocument()
+      rerender(query('Task #7: Inspect\nStatus: pending'))
+      expect(screen.getByText('Task 7 · Inspect')).toBeVisible()
+      expect(screen.queryByRole('button', { expanded: false })).not.toBeInTheDocument()
+      rerender(query('Task not found'))
+      expect(screen.getByText('Task 7')).toBeVisible()
+      fireEvent.click(screen.getByRole('button'))
+      expect(screen.getByTestId('collapse-content-TaskGet')).toHaveTextContent('Task not found')
     })
 
     it('renders dsh skill names and text-block results through the Skill card', () => {
@@ -1207,7 +1255,7 @@ describe('AgentExecutionTimeline', () => {
         title: 'Inspect renderer'
       })
       rerender(withParts([started, completed]))
-      expect(screen.getByText('common.completed')).toBeVisible()
+      expect(screen.getByText('Completed')).toBeVisible()
       expect(
         within(screen.getByRole('button', { name: /Inspect renderer/ })).getByText(
           'Requested model: Anthropic Claude Sonnet 4.5'

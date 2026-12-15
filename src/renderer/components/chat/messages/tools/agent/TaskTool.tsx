@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next'
 
+import { StatusBadge } from '@renderer/components/chat/primitives'
 import { StaticMarkdown } from '@renderer/components/markdown'
 
 import { AgentToolsType, type ResolvedAgentToolPresentation, type ToolRendererProps } from '../shared/agentToolTypes'
@@ -33,6 +34,71 @@ function TaskTextOutput({ text }: { text: string }) {
       </div>
     </div>
   )
+}
+
+type TaskGetProps = ToolRendererProps<typeof AgentToolsType.TaskGet>
+
+function TaskGetHeader({ input, id, subject }: Pick<TaskGetProps, 'input'> & { id?: string; subject?: string }) {
+  const { t } = useTranslation()
+  const target = getTaskTargetLabel(id ?? input?.taskId, t)
+  return (
+    <ToolHeader
+      toolName={AgentToolsType.TaskGet}
+      args={input}
+      params={[target, subject].filter(Boolean).join(' · ')}
+      variant="collapse-label"
+      showStatus={false}
+    />
+  )
+}
+
+function TaskGetStatus({ status }: { status: string }) {
+  const { t } = useTranslation()
+  switch (status) {
+    case 'completed':
+      return <StatusBadge status="success">{t('common.completed')}</StatusBadge>
+    case 'in_progress':
+    case 'running':
+    case 'paused':
+      return <StatusBadge status="loading">{t('message.tools.status.running')}</StatusBadge>
+    case 'pending':
+      return <StatusBadge>{t('message.tools.pending')}</StatusBadge>
+    case 'error':
+    case 'failed':
+    case 'killed':
+    case 'stopped':
+      return <StatusBadge status="error">{t('message.tools.status.error')}</StatusBadge>
+    default:
+      return null
+  }
+}
+
+function parseTaskGet(output: TaskGetProps['output']) {
+  if (typeof output !== 'string') return output?.task
+  const text = output.trim()
+  const header = text.match(/^Task #([^\s:]+):[ \t]*([^\r\n]+)/)
+  const status = text
+    .match(/^Status:[ \t]*([^\r\n]+)/m)?.[1]
+    .trim()
+    .toLowerCase()
+  if (!header || !header[2].trim() || !status) return
+  return {
+    id: header[1],
+    subject: header[2].trim(),
+    status,
+    description: text.match(/^Description:\s*([\s\S]*)/m)?.[1]
+  }
+}
+
+export function TaskGetTool({ input, output }: TaskGetProps): ResolvedAgentToolPresentation {
+  const task = parseTaskGet(output)
+  const detail = !task && typeof output === 'string' ? output.trim() : task?.description?.trim()
+  return {
+    key: AgentToolsType.TaskGet,
+    header: <TaskGetHeader input={input} id={task?.id} subject={task?.subject} />,
+    headerTrailing: task?.status ? <TaskGetStatus status={task.status} /> : undefined,
+    renderBody: detail ? () => <TaskOutputBody output={detail} /> : undefined
+  }
 }
 
 function TaskOutputHeader({ input }: { input?: ToolRendererProps<typeof AgentToolsType.TaskOutput>['input'] }) {
