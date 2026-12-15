@@ -1412,7 +1412,7 @@ describe('MessageGroup', () => {
 
       // Multi-select mode takes clicks for selection.
       if (multiSelect) return
-      fireEvent.click(within(marker).getByRole('button', { name: 'agent.session_delivery.scheduled_run.open' }))
+      fireEvent.click(within(marker).getByRole('button', { name: 'agent.session_delivery.scheduled_run.label' }))
       expect(navigateToRoute).toHaveBeenCalledWith({
         path: '/app/scheduled-tasks',
         query: { taskId: 'task-1', runId: 'run-1' }

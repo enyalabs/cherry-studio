@@ -1,5 +1,5 @@
 import dayjs from 'dayjs'
-import { AlarmClock, ArrowUpRight, LoaderCircle } from 'lucide-react'
+import { AlarmClock, LoaderCircle } from 'lucide-react'
 import type { FC } from 'react'
 import React, { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -430,14 +430,33 @@ const ScheduledRunReportMarker: FC<{
   const { navigateToRoute } = useMessageListActions()
   const failed = delivery.status === 'failed' || delivery.outcome === 'failed'
   const label = t('agent.session_delivery.scheduled_run.label', {
-    task: delivery.senderSnapshot?.sessionName.trim() || scheduledRun.taskId,
-    time: dayjs(scheduledRun.firedAt).format('MM/DD HH:mm')
+    task: delivery.senderSnapshot?.sessionName.trim() || scheduledRun.taskId
   })
+  const content = (
+    <>
+      <AlarmClock aria-hidden className="size-3.5 shrink-0" />
+      <span className="min-w-0 truncate">{label}</span>
+    </>
+  )
   return (
     <div data-testid="scheduled-run-report-marker" className="my-1 flex w-full flex-col items-start">
       <div className="flex max-w-full min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-        <AlarmClock aria-hidden className="size-3.5 shrink-0" />
-        <span className="min-w-0 truncate">{label}</span>
+        {navigateToRoute ? (
+          <Button
+            variant="link"
+            size="sm"
+            className="h-6 min-w-0 max-w-full gap-1.5 px-0 text-xs font-normal text-muted-foreground"
+            onClick={() =>
+              void navigateToRoute({
+                path: '/app/scheduled-tasks',
+                query: { taskId: scheduledRun.taskId, runId: scheduledRun.runId }
+              })
+            }>
+            {content}
+          </Button>
+        ) : (
+          <span className="flex min-w-0 items-center gap-1.5">{content}</span>
+        )}
         {failed && (
           <Tooltip content={delivery.error?.message ?? label}>
             <Badge
@@ -446,21 +465,6 @@ const ScheduledRunReportMarker: FC<{
               {t('agent.session_delivery.status.failed')}
             </Badge>
           </Tooltip>
-        )}
-        {navigateToRoute && (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-6 shrink-0 gap-0.5 px-1.5 text-xs font-normal text-muted-foreground"
-            onClick={() =>
-              void navigateToRoute({
-                path: '/app/scheduled-tasks',
-                query: { taskId: scheduledRun.taskId, runId: scheduledRun.runId }
-              })
-            }>
-            {t('agent.session_delivery.scheduled_run.open')}
-            <ArrowUpRight aria-hidden className="size-3" />
-          </Button>
         )}
       </div>
       <UserMessageNotice message={message} />
