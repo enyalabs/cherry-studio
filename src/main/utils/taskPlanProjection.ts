@@ -2,6 +2,7 @@ import { isDataUIPart, isToolUIPart } from 'ai'
 
 import type { CanonicalToolCall } from '@cherrystudio/agent-runtime/tools'
 import { type LocalAgentPlanEntry, LocalAgentPlanSchema } from '@shared/ai/localAgent'
+import { normalizeTaskStatus, parseTaskGetResult } from '@shared/ai/taskGetResult'
 import type { CherryMessagePart } from '@shared/data/types/message'
 import { readCherryCallMeta } from '@shared/data/types/uiParts'
 import { isPlainRecord } from '@shared/utils/type'
@@ -75,26 +76,6 @@ function getTaskActiveText(record: Record<string, unknown>): string | undefined 
 
 function isDeletedTaskStatus(value: unknown): boolean {
   return typeof value === 'string' && value.trim().toLowerCase() === 'deleted'
-}
-
-function normalizeTaskStatus(value: unknown): LocalAgentPlanEntry['status'] | undefined {
-  switch (value) {
-    case 'pending':
-      return 'pending'
-    case 'in_progress':
-    case 'running':
-    case 'paused':
-      return 'in_progress'
-    case 'completed':
-      return 'completed'
-    case 'error':
-    case 'failed':
-    case 'killed':
-    case 'stopped':
-      return 'error'
-    default:
-      return undefined
-  }
 }
 
 type TaskPlanToolName = 'TodoWrite' | 'TaskCreate' | 'TaskUpdate' | 'TaskList' | 'TaskGet'
@@ -191,6 +172,26 @@ interface TaskPlanLedgerState {
   listSnapshotMessageId?: string
 }
 
+function settledTaskGet(part: ToolPart, canonical: CanonicalToolCall) {
+  if (part.state !== 'output-available' || part.preliminary || canonical.status === 'failed') return
+  return parseTaskGetResult(getTaskControlOutput(part, canonical))
+}
+
+function hasSyntheticPlan(parts: readonly CherryMessagePart[]) {
+  return parts.some((part) => part.type === 'data-agent-plan' && part.id === SYNTHETIC_TASK_PLAN_DATA_ID)
+}
+
+export function hasHistoricalTaskGetCandidate(parts: readonly CherryMessagePart[]): boolean {
+  return (
+    !hasSyntheticPlan(parts) &&
+    parts.some((part) => {
+      if (!isToolUIPart(part) || hasParentToolCallId(part)) return false
+      const resolved = resolveTaskPlanTool(part, true)
+      return resolved?.name === 'TaskGet' && Boolean(settledTaskGet(part, resolved.canonical))
+    })
+  )
+}
+
 function applyTaskLedgerPart(
   state: TaskPlanLedgerState,
   part: ToolPart,
@@ -204,38 +205,10 @@ function applyTaskLedgerPart(
   const output = getTaskControlOutput(part, canonical)
 
   if (toolName === 'TaskGet') {
-    if (
-      part.state !== 'output-available' ||
-      part.preliminary ||
-      canonical.status === 'failed' ||
-      (isPlainRecord(output) && output.isError === true)
-    ) {
-      return false
-    }
-
-    let id: string
-    let subject: string | undefined
-    let status: LocalAgentPlanEntry['status'] | undefined
-    if (isPlainRecord(output) && isPlainRecord(output.task)) {
-      id = getTaskId(output.task) ?? (isPlainRecord(input) ? getTaskId(input) : undefined) ?? fallbackId
-      subject = asTaskString(output.task.subject)
-      status = normalizeTaskStatus(output.task.status)
-    } else if (typeof output === 'string') {
-      const text = output.trim()
-      const header = text.match(/^Task #([^\s:]+):[ \t]*([^\r\n]+)/)
-      if (!header) return false
-      id = header[1]
-      subject = header[2].trim()
-      status = normalizeTaskStatus(
-        text
-          .match(/^Status:[ \t]*([^\r\n]+)/m)?.[1]
-          .trim()
-          .toLowerCase()
-      )
-    } else {
-      return false
-    }
-    if (!subject || isOrdinalTaskTitle(subject) || !status) return false
+    const task = settledTaskGet(part, canonical)
+    if (!task) return false
+    const { subject, status } = task
+    const id = task.id ?? (isPlainRecord(input) ? getTaskId(input) : undefined) ?? fallbackId
     if (state.currentPlanTaskIds && !state.currentPlanTaskIds.has(id)) return false
     if (state.currentPlanTaskIds === undefined && state.listSnapshotMessageId === undefined) {
       state.listSnapshotMessageId = messageId
@@ -389,6 +362,7 @@ export function createTaskPlanProjector(options?: { includeTaskGet?: boolean }) 
   return {
     applyMessage(messageId: string, parts: readonly CherryMessagePart[]): AppliedTaskPlanMessage {
       let writer: 'tool' | 'native' | 'none' = 'none'
+      let storedEntries: LocalAgentPlanEntry[] | undefined
       const lastRootTaskCreateIndex = options?.includeTaskGet
         ? parts.findLastIndex(
             (part) =>
@@ -402,9 +376,13 @@ export function createTaskPlanProjector(options?: { includeTaskGet?: boolean }) 
 
         if (isDataUIPart(part) && part.type === 'data-agent-plan') {
           const planId = 'id' in part && typeof part.id === 'string' ? part.id : undefined
-          if (planId === SYNTHETIC_TASK_PLAN_DATA_ID) continue
+          if (planId === SYNTHETIC_TASK_PLAN_DATA_ID && !options?.includeTaskGet) continue
           const parsed = LocalAgentPlanSchema.safeParse(part.data)
           if (!parsed.success) continue
+          if (planId === SYNTHETIC_TASK_PLAN_DATA_ID) {
+            if (parsed.data.entries?.length) storedEntries = parsed.data.entries
+            continue
+          }
 
           if (parsed.data.removed === true) {
             if (
@@ -434,7 +412,9 @@ export function createTaskPlanProjector(options?: { includeTaskGet?: boolean }) 
         if (!resolved) continue
         if (
           resolved.name === 'TaskGet' &&
-          (snapshotEntries?.length || (!ledgerState.currentPlanTaskIds && partIndex < lastRootTaskCreateIndex))
+          (isNativePlanOwner ||
+            Boolean(snapshotEntries?.length) ||
+            (!ledgerState.currentPlanTaskIds && partIndex < lastRootTaskCreateIndex))
         ) {
           continue
         }
@@ -459,6 +439,12 @@ export function createTaskPlanProjector(options?: { includeTaskGet?: boolean }) 
         }
       }
 
+      // Older records can retain the snapshot without the tool that produced it.
+      if (writer === 'none' && storedEntries) {
+        snapshotEntries = storedEntries
+        isNativePlanOwner = false
+        activeNativePlanId = undefined
+      }
       if (writer !== 'tool') return { writer }
       return {
         writer,
@@ -471,53 +457,30 @@ export function createTaskPlanProjector(options?: { includeTaskGet?: boolean }) 
 export interface LegacyTaskPlanHistoryItem {
   id: string
   role: string
-  createdAt?: number | string | null
   parts?: CherryMessagePart[]
   partIds?: string[]
   partPositions?: (number | null)[]
 }
 
-function toTimestamp(value: number | string | null | undefined): number | undefined {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined
-  if (typeof value === 'string' && value.trim()) {
-    const parsed = Date.parse(value)
-    return Number.isFinite(parsed) ? parsed : undefined
+/**
+ * Pass prior items and page items in oldest-to-newest session order.
+ * Only page items receive synthetic data-agent-plan parts.
+ */
+export function synthesizeLegacyHistoryTaskPlans<T extends LegacyTaskPlanHistoryItem>(
+  items: readonly T[],
+  options?: { priorItems?: readonly LegacyTaskPlanHistoryItem[]; includeTaskGet?: boolean }
+): void {
+  const projector = createTaskPlanProjector({ includeTaskGet: options?.includeTaskGet ?? true })
+  for (const prior of options?.priorItems ?? []) {
+    if (prior.role === 'assistant' && prior.parts?.length) projector.applyMessage(prior.id, prior.parts)
   }
-  return undefined
-}
-
-export function synthesizeLegacyHistoryTaskPlans<T extends LegacyTaskPlanHistoryItem>(items: readonly T[]): void {
-  const ordered = items.map((item, index) => ({ item, index }))
-  ordered.sort((left, right) => {
-    const leftTime = toTimestamp(left.item.createdAt)
-    const rightTime = toTimestamp(right.item.createdAt)
-    if (leftTime !== undefined && rightTime !== undefined && leftTime !== rightTime) {
-      return leftTime - rightTime
-    }
-    if (
-      left.item.createdAt !== undefined &&
-      right.item.createdAt !== undefined &&
-      left.item.createdAt !== right.item.createdAt
-    ) {
-      const a = String(left.item.createdAt)
-      const b = String(right.item.createdAt)
-      if (a !== b) return a < b ? -1 : 1
-    }
-    if (left.item.id !== right.item.id) return left.item.id < right.item.id ? -1 : 1
-    return left.index - right.index
-  })
-
-  const projector = createTaskPlanProjector({ includeTaskGet: true })
-  for (const { item } of ordered) {
+  for (const item of items) {
     if (item.role !== 'assistant' || !Array.isArray(item.parts) || item.parts.length === 0) continue
 
     const outcome = projector.applyMessage(item.id, item.parts)
     if (outcome.writer !== 'tool' || outcome.entries === undefined) continue
 
-    const hasSyntheticPlan = item.parts.some(
-      (part) => part.type === 'data-agent-plan' && 'id' in part && part.id === SYNTHETIC_TASK_PLAN_DATA_ID
-    )
-    if (hasSyntheticPlan) continue
+    if (hasSyntheticPlan(item.parts)) continue
 
     item.parts = [
       ...item.parts,

@@ -464,6 +464,46 @@ describe('AgentExecutionTimeline', () => {
       expect(screen.getByTestId('collapse-content-TaskGet')).toHaveTextContent('Inspect the details')
     })
 
+    const workBuddy = (output: unknown, failed = false) =>
+      projectToolCall({
+        type: 'dynamic-tool',
+        toolCallId: 'lookup',
+        toolName: 'TaskGet',
+        input: { taskId: '7' },
+        ...(failed
+          ? { state: 'output-error' as const, errorText: 'Task not found' }
+          : { state: 'output-available' as const, output }),
+        callProviderMetadata: {
+          cherry: {
+            transport: 'acp',
+            canonicalTool: { kind: 'task_control', action: 'get', taskId: '7', status: failed ? 'failed' : 'completed' }
+          }
+        }
+      })!
+    const text = 'Task ID: 7\nSubject: MCV Inspection Detail\nStatus: completed\nDescription: Inspect the details'
+    const block = { type: 'text', text }
+    it.each([
+      ['typed', block],
+      ['envelope', { output: text }],
+      ['plain', text],
+      ['content', [{ type: 'content', content: block }]]
+    ] as const)('renders WorkBuddy %s TaskGet through the timeline', (_, output) => {
+      render(<AgentExecutionTimeline view={workBuddy(output)} />)
+      expect(screen.getByText('Task 7 · MCV Inspection Detail')).toBeVisible()
+      expect(screen.getByText('Completed')).toBeVisible()
+      expect(screen.queryByText('Inspect the details')).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button'))
+      expect(screen.getByTestId('collapse-content-TaskGet')).toHaveTextContent('Inspect the details')
+    })
+    it('keeps the WorkBuddy lookup target on errors and exposes not-found text', () => {
+      const { rerender } = render(<AgentExecutionTimeline view={workBuddy(undefined, true)} />)
+      expect(screen.getByText('Task 7')).toBeVisible()
+      rerender(<AgentExecutionTimeline view={workBuddy({ output: 'Task not found' })} />)
+      expect(screen.getByText('Task 7')).toBeVisible()
+      fireEvent.click(screen.getByRole('button'))
+      expect(screen.getByTestId('collapse-content-TaskGet')).toHaveTextContent('Task not found')
+    })
+
     it('retains the TaskGet target for missing tasks and exposes only non-empty details', () => {
       const query = (response: unknown) => (
         <AgentExecutionTimeline

@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next'
 
 import { StatusBadge } from '@renderer/components/chat/primitives'
 import { StaticMarkdown } from '@renderer/components/markdown'
+import { extractTaskGetOutputText, parseTaskGetResult, type TaskGetSummary } from '@shared/ai/taskGetResult'
 
 import { AgentToolsType, type ResolvedAgentToolPresentation, type ToolRendererProps } from '../shared/agentToolTypes'
 import { SkeletonValue, TruncatedIndicator } from '../shared/GenericTools'
@@ -52,47 +53,25 @@ function TaskGetHeader({ input, id, subject }: Pick<TaskGetProps, 'input'> & { i
   )
 }
 
-function TaskGetStatus({ status }: { status: string }) {
+function TaskGetStatus({ status }: { status: TaskGetSummary['status'] }) {
   const { t } = useTranslation()
   switch (status) {
     case 'completed':
       return <StatusBadge status="success">{t('common.completed')}</StatusBadge>
     case 'in_progress':
-    case 'running':
-    case 'paused':
       return <StatusBadge status="loading">{t('message.tools.status.running')}</StatusBadge>
     case 'pending':
       return <StatusBadge>{t('message.tools.pending')}</StatusBadge>
     case 'error':
-    case 'failed':
-    case 'killed':
-    case 'stopped':
       return <StatusBadge status="error">{t('message.tools.status.error')}</StatusBadge>
     default:
       return null
   }
 }
 
-function parseTaskGet(output: TaskGetProps['output']) {
-  if (typeof output !== 'string') return output?.task
-  const text = output.trim()
-  const header = text.match(/^Task #([^\s:]+):[ \t]*([^\r\n]+)/)
-  const status = text
-    .match(/^Status:[ \t]*([^\r\n]+)/m)?.[1]
-    .trim()
-    .toLowerCase()
-  if (!header || !header[2].trim() || !status) return
-  return {
-    id: header[1],
-    subject: header[2].trim(),
-    status,
-    description: text.match(/^Description:\s*([\s\S]*)/m)?.[1]
-  }
-}
-
 export function TaskGetTool({ input, output }: TaskGetProps): ResolvedAgentToolPresentation {
-  const task = parseTaskGet(output)
-  const detail = !task && typeof output === 'string' ? output.trim() : task?.description?.trim()
+  const task = parseTaskGetResult(output)
+  const detail = task ? task.description?.trim() : extractTaskGetOutputText(output)?.trim()
   return {
     key: AgentToolsType.TaskGet,
     header: <TaskGetHeader input={input} id={task?.id} subject={task?.subject} />,

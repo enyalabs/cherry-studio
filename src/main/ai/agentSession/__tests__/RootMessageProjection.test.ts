@@ -1683,36 +1683,150 @@ it('synthesizes data-agent-plan for live todo_write and cross-turn TaskUpdate af
   })
 })
 
-it('adds TaskGet plans only on repeated history reads and preserves stored part IDs and payloads', () => {
-  const f = fixture()
-  const id = f.reply()
-  const query: CherryUIMessage['parts'][number] = {
-    type: 'dynamic-tool',
-    toolName: 'TaskGet',
-    toolCallId: 'get-7',
-    state: 'output-available',
-    input: { taskId: '7' },
-    output: { task: { id: '7', subject: 'MCV Inspection Detail', status: 'completed', description: 'Inspect' } }
+const workBuddyText = 'Task ID: 7\nSubject: MCV Inspection Detail\nStatus: completed\nDescription: Inspect'
+it.each([
+  ['Claude', { task: { id: '7', subject: 'MCV Inspection Detail', status: 'completed', description: 'Inspect' } }],
+  ['WorkBuddy typed', { type: 'text', text: workBuddyText }],
+  ['WorkBuddy envelope', { output: workBuddyText }]
+] as const)(
+  'adds %s TaskGet plans only on repeated history reads and preserves stored part IDs and payloads',
+  (_, output) => {
+    const f = fixture()
+    const id = f.reply()
+    const query: CherryUIMessage['parts'][number] = {
+      type: 'dynamic-tool',
+      toolName: 'TaskGet',
+      toolCallId: 'get-7',
+      state: 'output-available',
+      input: { taskId: '7' },
+      output
+    }
+    const parts = [query, ...text('', 'Query completed.').parts]
+    f.projection.accept(f.update([{ id: 'source', role: 'assistant', parts }]), id)
+    expect(f.projection.parts(id)).toMatchObject(parts)
+    f.save(id)
+    const stored = () => messages.getStoredMessageParts(f.sessionId, id)
+    const serialized = () =>
+      JSON.stringify(
+        dbh.sqlite
+          .prepare('SELECT id, seq, pos, payload FROM agent_session_message_part WHERE message_id = ? ORDER BY seq')
+          .all(id)
+      )
+    const original = serialized()
+    const before = stored()
+    expect(before.map((row) => row.payload)).toMatchObject(parts)
+    const read = () =>
+      messages.listSessionMessages(f.sessionId, { deferToolOutputs: true }).items.find((item) => item.id === id)?.data
+        .parts
+    const first = read()
+    expect(first).toMatchObject([
+      ...parts,
+      {
+        type: 'data-agent-plan',
+        id: 'task-plan',
+        data: { entries: [{ id: '7', content: 'MCV Inspection Detail', status: 'completed' }] }
+      }
+    ])
+    expect(read()).toEqual(first)
+    expect(messages.getSessionMessage(f.sessionId, id, { deferToolOutputs: true }).data.parts).toEqual(first)
+    expect(serialized()).toBe(original)
+    expect(JSON.stringify(stored())).toBe(JSON.stringify(before))
   }
-  const parts = [query, ...text('', 'Query completed.').parts]
-  f.projection.accept(f.update([{ id: 'source', role: 'assistant', parts }]), id)
-  expect(f.projection.parts(id)).toMatchObject(parts)
-  f.save(id)
-  const stored = () => messages.getStoredMessageParts(f.sessionId, id)
-  const before = stored()
-  expect(before.map((row) => row.payload)).toMatchObject(parts)
-  const read = () =>
-    messages.listSessionMessages(f.sessionId, { deferToolOutputs: true }).items.find((item) => item.id === id)?.data
-      .parts
-  const first = read()
-  expect(first).toMatchObject([
-    ...parts,
+)
+
+type HistoryPart = CherryUIMessage['parts'][number]
+const nativePlan: HistoryPart = {
+  type: 'data-agent-plan',
+  id: 'acp',
+  data: { entries: [{ id: '11', content: 'Active', status: 'pending' }] }
+}
+const createTask = (id: string): HistoryPart => ({
+  type: 'dynamic-tool',
+  toolName: 'TaskCreate',
+  toolCallId: 'create-' + id,
+  state: 'output-available',
+  input: { subject: 'Task ' + id },
+  output: { task: { id } }
+})
+const lookup: HistoryPart = {
+  type: 'dynamic-tool',
+  toolName: 'TaskGet',
+  toolCallId: 'get',
+  state: 'output-available',
+  input: { taskId: '7' },
+  output: { task: { id: '7', subject: 'Inspect', status: 'completed' } }
+}
+function lookupHistory(owners: HistoryPart[][], sibling = false) {
+  const { sessionId } = fixture()
+  const save = (parts: HistoryPart[], parentId?: string) =>
+    messages.saveMessage({ sessionId, parentId, message: { role: 'assistant', status: 'success', data: { parts } } }).id
+  const prefix = save(text('', 'Start').parts)
+  for (const parts of owners) save(parts)
+  const id = save([lookup], sibling ? prefix : undefined)
+  if (sibling) messages.selectBranch(sessionId, id)
+  const deferred = { deferToolOutputs: true }
+  const full = messages.listSessionMessages(sessionId, deferred).items.find((item) => item.id === id)!.data.parts
+  const page = messages.listSessionMessages(sessionId, { ...deferred, limit: 1 })
+  expect(page.items.map((item) => item.id)).toEqual([id])
+  expect(page.nextCursor).toBeDefined()
+  const older = messages.listSessionMessages(sessionId, { ...deferred, cursor: page.nextCursor })
+  const refresh = messages.getSessionMessage(sessionId, id, deferred).data.parts
+  return { full, page: page.items[0].data.parts, refresh, older: older.items.flatMap((item) => item.data.parts ?? []) }
+}
+
+it.each<[string, HistoryPart[]]>([
+  ['native', [nativePlan]],
+  ['empty native', [{ type: 'data-agent-plan', id: 'acp', data: { entries: [] } }]],
+  [
+    'TodoWrite',
+    [
+      {
+        type: 'dynamic-tool',
+        toolName: 'TodoWrite',
+        toolCallId: 'todo',
+        state: 'output-available',
+        input: { todos: [{ content: 'Active', status: 'pending' }] },
+        output: 'ok'
+      }
+    ]
+  ],
+  ['stored snapshot', [{ ...nativePlan, id: 'task-plan' }]],
+  ['scoped create', [createTask('11')]]
+])('protects an older %s owner on a separate cursor page and single-row refresh', (_, parts) => {
+  const result = lookupHistory([parts])
+  expect(result.older).toContainEqual(
+    parts[0].type === 'data-agent-plan'
+      ? parts[0]
+      : expect.objectContaining({ type: 'data-agent-plan', id: 'task-plan' })
+  )
+  expect.soft(result.full).toMatchObject([lookup])
+  expect.soft(result.page).toEqual(result.full)
+  expect.soft(result.refresh).toEqual(result.full)
+})
+
+it('retains other scoped tasks on the lookup page and single-row refresh', () => {
+  const result = lookupHistory([[createTask('7'), createTask('11')]])
+  expect(result.full).toMatchObject([
+    lookup,
     {
-      type: 'data-agent-plan',
-      id: 'task-plan',
-      data: { entries: [{ id: '7', content: 'MCV Inspection Detail', status: 'completed' }] }
+      data: {
+        entries: [
+          { id: '7', content: 'Inspect', status: 'completed' },
+          { id: '11', content: 'Task 11', status: 'pending' }
+        ]
+      }
     }
   ])
-  expect(read()).toEqual(first)
-  expect(JSON.stringify(stored())).toBe(JSON.stringify(before))
+  expect.soft(result.page).toEqual(result.full)
+  expect.soft(result.refresh).toEqual(result.full)
+})
+
+it.each(['removed', 'inactive sibling'])('ignores the %s native plan during lookup replay', (mode) => {
+  const result =
+    mode === 'removed'
+      ? lookupHistory([[nativePlan], [{ type: 'data-agent-plan', id: 'acp', data: { removed: true } }]])
+      : lookupHistory([[nativePlan]], true)
+  expect(result.full).toMatchObject([lookup, { data: { entries: [{ id: '7', status: 'completed' }] } }])
+  expect(result.page).toEqual(result.full)
+  expect(result.refresh).toEqual(result.full)
 })

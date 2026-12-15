@@ -55,11 +55,15 @@ import { timestampToISO } from '@data/services/utils/rowMappers'
 import { loggerService } from '@logger'
 import { Emitter } from '@main/core/lifecycle'
 import { orderAgentTimelineParts } from '@main/utils/agentTimelineOrder'
-import { normalizeStoredMessagePartsWithIds } from '@main/utils/legacyPartNormalizer'
+import { normalizeStoredMessagePart, normalizeStoredMessagePartsWithIds } from '@main/utils/legacyPartNormalizer'
 import { projectMessagePartForRenderer, projectMessagePartsForRenderer } from '@main/utils/messageOutputProjection'
 import { asMessagePartId, MessagePartBody, type MessagePartId, newMessagePartId } from '@main/utils/MessagePartBody'
 import { buildSearchSnippet } from '@main/utils/searchSnippet'
-import { synthesizeLegacyHistoryTaskPlans } from '@main/utils/taskPlanProjection'
+import {
+  hasHistoricalTaskGetCandidate,
+  type LegacyTaskPlanHistoryItem,
+  synthesizeLegacyHistoryTaskPlans
+} from '@main/utils/taskPlanProjection'
 import {
   extractFtsTokens,
   extractMatchTerms,
@@ -2405,7 +2409,7 @@ export class AgentSessionMessageService {
         .all()
     }
     const storedRows = attachAgentSessionMessagePartsTx(database, selectedRows, options.deferToolOutputs)
-    const items = this.toHistoryMessages(database, sessionId, storedRows, options.deferToolOutputs)
+    const items = this.toHistoryMessages(database, sessionId, storedRows, options.deferToolOutputs, hasNext)
     const tail = selectedRows.at(-1)
     const nextCursor = hasNext && tail ? ordering.encode(tail) : undefined
 
@@ -2416,7 +2420,8 @@ export class AgentSessionMessageService {
     database: DbOrTx,
     sessionId: string,
     storedRows: SessionMessage[],
-    deferToolOutputs?: boolean
+    deferToolOutputs?: boolean,
+    hasOlderRows = true
   ): AgentSessionMessageEntity[] {
     const parents = storedRows.flatMap((row) => (row.parentId ? [row.parentId] : []))
     const siblings = parents.length
@@ -2458,7 +2463,6 @@ export class AgentSessionMessageService {
         historyItem: {
           id: entity.id,
           role: entity.role,
-          createdAt: row.createdAt,
           parts,
           partIds,
           partPositions
@@ -2467,7 +2471,45 @@ export class AgentSessionMessageService {
     })
 
     const planItems = prepared.map(({ historyItem }) => historyItem)
-    synthesizeLegacyHistoryTaskPlans(planItems)
+    // sessionMessageOrdering(..., 'desc') supplies storedRows newest-first. Replay oldest-first without changing page order.
+    const chronological = planItems.toReversed()
+    const priorItems: LegacyTaskPlanHistoryItem[] = []
+    if (
+      deferToolOutputs &&
+      hasOlderRows &&
+      storedRows.length > 0 &&
+      chronological.some((item) => item.role === 'assistant' && item.parts && hasHistoricalTaskGetCandidate(item.parts))
+    ) {
+      const orderingDesc = sessionMessageOrdering(database, sessionId, 'desc')
+      const orderingAsc = sessionMessageOrdering(database, sessionId, 'asc')
+      const parts = sessionMessagePartsTable
+      const rows = database
+        .select({ messageId: parts.messageId, payload: parts.payload })
+        .from(sessionMessagesTable)
+        .innerJoin(parts, eq(parts.messageId, sessionMessagesTable.id))
+        .where(
+          and(
+            eq(sessionMessagesTable.sessionId, sessionId),
+            eq(sessionMessagesTable.role, 'assistant'),
+            inArray(sessionMessagesTable.id, agentSessionPathIds(sessionId, storedRows[0].id)),
+            orderingDesc.whereRow(storedRows.at(-1)!),
+            eq(parts.sessionId, sessionId),
+            or(eq(parts.type, 'data-agent-plan'), eq(parts.type, 'dynamic-tool'), sql`${parts.type} LIKE 'tool-%'`)
+          )
+        )
+        .orderBy(...orderingAsc.orderBy, asc(parts.seq))
+        .all()
+      for (const { messageId, payload } of rows) {
+        const last = priorItems.at(-1)
+        const part = normalizeStoredMessagePart(payload)
+        if (last?.id === messageId && last.parts) last.parts.push(part)
+        else priorItems.push({ id: messageId, role: 'assistant', parts: [part] })
+      }
+    }
+    synthesizeLegacyHistoryTaskPlans(chronological, {
+      priorItems,
+      includeTaskGet: Boolean(deferToolOutputs)
+    })
 
     return prepared.map(({ row, entity }, index) => {
       const item = planItems[index]
