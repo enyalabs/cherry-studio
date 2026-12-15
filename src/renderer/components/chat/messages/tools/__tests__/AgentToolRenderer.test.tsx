@@ -464,6 +464,22 @@ describe('AgentExecutionTimeline', () => {
       expect(screen.getByTestId('collapse-content-TaskGet')).toHaveTextContent('Inspect the details')
     })
 
+    it.each(['#27832', '7'])('displays numeric TaskGet subject %s with expandable details', (subject) => {
+      const description = 'Inspect issue #27832'
+      const view = createToolResponse({
+        tool: { name: 'TaskGet' },
+        status: 'done',
+        arguments: { taskId: '7' },
+        response: { task: { id: '7', subject, status: 'completed', description } }
+      })
+      render(<AgentExecutionTimeline view={view} />)
+      expect(screen.getByText(`Task 7 · ${subject}`)).toBeVisible()
+      expect(screen.getByText('Completed')).toBeVisible()
+      expect(screen.queryByText(description)).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button'))
+      expect(screen.getByTestId('collapse-content-TaskGet')).toHaveTextContent(description)
+    })
+
     const workBuddy = (output: unknown, failed = false) =>
       projectToolCall({
         type: 'dynamic-tool',

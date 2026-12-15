@@ -9,9 +9,11 @@ import { application } from '@application'
 import { runtimeId } from '@cherrystudio/agent-runtime'
 import { agentSessionTable } from '@data/db/schemas/agentSession'
 import { agentSessionContextTable } from '@data/db/schemas/agentSessionContext'
+import { agentSessionMessagePartTable, agentSessionMessageTable } from '@data/db/schemas/agentSessionMessage'
 import { agentWorkspaceTable } from '@data/db/schemas/agentWorkspace'
 import { agentSessionContextService as contexts } from '@data/services/AgentSessionContextService'
 import { agentSessionMessageService as messages } from '@data/services/AgentSessionMessageService'
+import { setMessageProvenanceTx } from '@data/services/importedSessionHistory'
 import { prepareClaudeBranch } from '@main/ai/runtime/claudeCode'
 import type { RuntimeMessageProjection } from '@main/ai/runtime/types'
 import { PersistenceListener } from '@main/ai/streamManager/listeners/PersistenceListener'
@@ -1829,4 +1831,226 @@ it.each(['removed', 'inactive sibling'])('ignores the %s native plan during look
   expect(result.full).toMatchObject([lookup, { data: { entries: [{ id: '7', status: 'completed' }] } }])
   expect(result.page).toEqual(result.full)
   expect(result.refresh).toEqual(result.full)
+})
+
+const deferred = { deferToolOutputs: true }
+const taskEntry = (id: string, status = 'pending') => ({ id, content: 'Task ' + id, status })
+const taskGet = (id: string): HistoryPart => ({
+  type: 'dynamic-tool',
+  toolName: 'TaskGet',
+  toolCallId: 'get-' + id,
+  state: 'output-available',
+  input: { taskId: id },
+  output: { task: { id, subject: 'Task ' + id, status: 'completed' } }
+})
+const taskList = (...ids: string[]): HistoryPart => ({
+  type: 'dynamic-tool',
+  toolName: 'TaskList',
+  toolCallId: 'list',
+  state: 'output-available',
+  input: {},
+  output: {
+    tasks: ids.map((id) => ({ id, subject: 'Task ' + id, status: ids.length === 1 ? 'completed' : 'pending' }))
+  }
+})
+function historyPage(groups: HistoryPart[][]) {
+  const { sessionId } = fixture()
+  const ids = groups.map(
+    (parts) =>
+      messages.saveMessage({ sessionId, message: { role: 'assistant', status: 'success', data: { parts } } }).id
+  )
+  const stored = () =>
+    dbh.sqlite
+      .prepare(
+        'SELECT message_id, id, seq, pos, payload FROM agent_session_message_part WHERE session_id = ? ORDER BY message_id, seq'
+      )
+      .all(sessionId)
+  const before = stored()
+  const read = (limit: number) => messages.listSessionMessages(sessionId, { ...deferred, limit }).items.toReversed()
+  const refresh = () => messages.getSessionMessage(sessionId, ids.at(-1)!, deferred).data.parts
+  function check(limit: number) {
+    const page = read(limit)
+    expect(page.map((item) => item.id)).toEqual(ids.slice(-limit))
+    expect(read(limit)).toEqual(page)
+    if (limit === 1) expect(refresh()).toEqual(page[0].data.parts)
+    expect(stored()).toEqual(before)
+    return page.map(({ data }) => data.parts?.find((part) => part.type === 'data-agent-plan')?.data.entries)
+  }
+  return { sessionId, ids, read, refresh, check }
+}
+
+it('keeps TaskList after an unrelated lookup on a one-message page and singleton refresh', () => {
+  const history = historyPage([[createTask('1')], [taskGet('2'), taskList('2')]])
+  expect(history.check(1)).toEqual([[taskEntry('2', 'completed')]])
+})
+
+it('keeps a separate list reply on either side of an unrelated lookup', () => {
+  const prior = [createTask('1')]
+  const completed = [taskEntry('2', 'completed')]
+  expect(historyPage([prior, [taskGet('2')], [taskList('2')]]).check(2)).toEqual([undefined, completed])
+  expect(historyPage([prior, [taskList('2')], [taskGet('3')]]).check(2)).toEqual([completed, undefined])
+})
+
+it('updates a listed task without narrowing the requested page to the older create scope', () => {
+  const history = historyPage([[createTask('1')], [taskList('1', '2')], [taskGet('1')]])
+  expect(history.check(2)).toEqual([
+    [taskEntry('1'), taskEntry('2')],
+    [taskEntry('1', 'completed'), taskEntry('2')]
+  ])
+})
+
+it('excludes deleted tasks from later lookups and starts fresh after a lookup', () => {
+  const prior = [createTask('7'), createTask('11')]
+  const deletion: HistoryPart = {
+    type: 'dynamic-tool',
+    toolCallId: 'delete-7',
+    toolName: 'TaskUpdate',
+    state: 'output-available',
+    input: { taskId: '7', status: 'deleted' },
+    output: { success: true }
+  }
+  expect(historyPage([prior, [deletion], [taskGet('7')], [taskGet('11')]]).check(3)).toEqual([
+    [],
+    undefined,
+    [taskEntry('11', 'completed')]
+  ])
+  expect(historyPage([prior, [taskGet('7')], [createTask('12')]]).check(2)).toEqual([
+    [taskEntry('7', 'completed'), taskEntry('11')],
+    [taskEntry('12')]
+  ])
+})
+
+it('ignores scoped tasks on an inactive sibling branch', () => {
+  const result = lookupHistory([[createTask('1')]], true)
+  expect(result.full).toMatchObject([lookup, { data: { entries: [{ id: '7', status: 'completed' }] } }])
+  expect(result.page).toEqual(result.full)
+  expect(result.refresh).toEqual(result.full)
+})
+
+it.each([
+  ['dynamic-tool', 'ACP: TaskCreate\t'],
+  ['dynamic-tool', 'ACP: \n\tTaskCreate\u00A0'],
+  ['dynamic-tool', 'ACP: \u2028TaskCreate\uFEFF'],
+  ['tool-ACP: TaskCreate\t', undefined]
+] as const)('replays whitespace-trimmed legacy creation from %s / %s', (type, toolName) => {
+  const owner = { ...createTask('11'), type, toolName } as HistoryPart
+  const history = historyPage([[owner], [taskGet('7')]])
+  const full = history.read(2)
+  expect(full[0].data.parts?.at(-1)).toMatchObject({ data: { entries: [taskEntry('11')] } })
+  expect(full[1].data.parts).toHaveLength(1)
+  expect(history.read(1)[0].data.parts).toEqual(full[1].data.parts)
+  expect(history.check(1)).toEqual([undefined])
+})
+
+it('skips unrelated tool payloads on page and singleton reads while replaying canonical lookup siblings', () => {
+  const unrelated = ['Bash', 'Read', 'ACP: Bash\t', 'ACP: Read\u00A0'].map(
+    (toolName, index): HistoryPart => ({
+      type: 'dynamic-tool',
+      toolName,
+      toolCallId: 'unrelated-' + index,
+      state: 'output-available',
+      input: {},
+      output: 'ignored'
+    })
+  )
+  const alias: HistoryPart = {
+    type: 'dynamic-tool',
+    toolName: 'lookup',
+    toolCallId: 'alias',
+    state: 'output-available',
+    input: {},
+    output: { task: { id: '11', subject: 'Task 11', status: 'pending' } },
+    callProviderMetadata: { cherry: { transport: 'acp', canonicalTool: { kind: 'task_control', action: 'get' } } }
+  }
+  const history = historyPage([[alias], ...unrelated.map((part) => [part]), [taskGet('7')]])
+  const decode = vi.spyOn(agentSessionMessagePartTable.payload, 'mapFromDriverValue')
+  try {
+    for (const read of [() => history.read(1)[0].data.parts, history.refresh]) {
+      decode.mockClear()
+      expect(read()?.at(-1)).toMatchObject({ data: { entries: [taskEntry('11'), taskEntry('7', 'completed')] } })
+      const calls = decode.mock.results.flatMap(({ value }) =>
+        value && 'toolCallId' in value ? [value.toolCallId] : []
+      )
+      expect(calls).toContain('alias')
+      expect(calls.filter((id) => id.startsWith('unrelated-'))).toEqual([])
+    }
+  } finally {
+    decode.mockRestore()
+  }
+})
+
+it('keeps an older canonical todo owner beyond 200 matching parts', () => {
+  const owner: HistoryPart = {
+    type: 'dynamic-tool',
+    toolName: 'task_boundary',
+    toolCallId: 'owner',
+    state: 'output-available',
+    input: {},
+    output: 'ok',
+    callProviderMetadata: {
+      cherry: {
+        transport: 'acp',
+        canonicalTool: {
+          kind: 'todo_write',
+          rawName: 'task_boundary',
+          todos: [{ content: 'Active', status: 'pending' }]
+        }
+      }
+    }
+  }
+  expect(historyPage([[owner], pendingLists(201), [taskGet('7')]]).check(1)).toEqual([undefined])
+})
+
+function pendingLists(count: number) {
+  return Array.from(
+    { length: count },
+    (_, index): HistoryPart => ({
+      type: 'dynamic-tool',
+      toolName: 'TaskList',
+      toolCallId: 'pending-' + index,
+      state: 'input-available',
+      input: {}
+    })
+  )
+}
+
+it('keeps one imported creation reply intact across parts 200 and 201 in source order', () => {
+  const update: HistoryPart = {
+    type: 'dynamic-tool',
+    toolName: 'TaskUpdate',
+    toolCallId: 'update-11',
+    state: 'output-available',
+    input: { taskId: '11', status: 'in_progress' },
+    output: { success: true }
+  }
+  const history = historyPage([
+    [nativePlan],
+    pendingLists(198),
+    [createTask('7'), createTask('11')],
+    [update],
+    [taskGet('7')]
+  ])
+  history.ids.forEach((id, sourceOrder) => {
+    dbh.db
+      .update(agentSessionMessageTable)
+      .set({ createdAt: 10000 - sourceOrder })
+      .where(eq(agentSessionMessageTable.id, id))
+      .run()
+    setMessageProvenanceTx(dbh.db, history.sessionId, id, { source: 'workbuddy', sourceOrder })
+  })
+  expect(history.check(1)).toEqual([[taskEntry('7', 'completed'), taskEntry('11', 'in_progress')]])
+})
+
+it('keeps a creation and its stored snapshot together across the batch boundary', () => {
+  const saved: HistoryPart = {
+    type: 'data-agent-plan',
+    id: 'task-plan',
+    data: {
+      entries: [{ id: '7', content: 'Task 7', status: 'pending' }]
+    }
+  }
+
+  const history = historyPage([[nativePlan], pendingLists(198), [createTask('7'), saved], [taskGet('7')]])
+
+  expect(history.check(1)).toEqual([[taskEntry('7', 'completed')]])
 })

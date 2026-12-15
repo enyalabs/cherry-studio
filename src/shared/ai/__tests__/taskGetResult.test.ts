@@ -52,11 +52,20 @@ describe('parseTaskGetResult', () => {
     JSON.stringify({ task }),
     { task: { title: 'Inspect', status: 'completed' } },
     { task: { ...task, subject: ' ' } },
-    { task: { ...task, subject: '#7' } },
-    { task: { ...task, subject: '7' } },
     { task: { ...task, status: 'deleted' } },
     { task: { ...task, status: 'unknown' } },
     'Task ID: 7\nStatus: completed\nDescription: Team output',
     'Task ID: 7\nOwner: A\nSubject: Inspect\nStatus: completed'
   ])('rejects unsupported result %#', (output) => expect(parseTaskGetResult(output)).toBeUndefined())
+
+  it.each(['#27832', '27832', '#7', '7'])('preserves explicit subject %s across result formats', (subject) => {
+    const expected = { ...task, subject }
+    expect(parseTaskGetResult({ task: expected })).toEqual(expected)
+    expect(parseTaskGetResult(`Task #7: ${subject}\nStatus: completed\nDescription: Check detail`)).toEqual(expected)
+    expect(parseTaskGetResult(text.replace('Inspect', subject))).toEqual(expected)
+  })
+
+  it('rejects a non-string subject', () => {
+    expect(parseTaskGetResult({ task: { ...task, subject: 7 } })).toBeUndefined()
+  })
 })

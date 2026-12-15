@@ -170,6 +170,8 @@ interface TaskPlanLedgerState {
   currentPlanTaskIds?: Set<string>
   planMessageId?: string
   listSnapshotMessageId?: string
+  // Lookups refine display status only. A null base marks a row with no local writer.
+  lookupBaseStatuses?: Map<string, LocalAgentPlanEntry['status'] | null>
 }
 
 function settledTaskGet(part: ToolPart, canonical: CanonicalToolCall) {
@@ -210,17 +212,29 @@ function applyTaskLedgerPart(
     const { subject, status } = task
     const id = task.id ?? (isPlainRecord(input) ? getTaskId(input) : undefined) ?? fallbackId
     if (state.currentPlanTaskIds && !state.currentPlanTaskIds.has(id)) return false
-    if (state.currentPlanTaskIds === undefined && state.listSnapshotMessageId === undefined) {
-      state.listSnapshotMessageId = messageId
-    }
-    const activeForm = taskMap.get(id)?.activeForm
+    const existing = taskMap.get(id)
+    state.lookupBaseStatuses ??= new Map()
+    if (!state.lookupBaseStatuses.has(id)) state.lookupBaseStatuses.set(id, existing?.status ?? null)
+    const activeForm = existing?.activeForm
     taskMap.set(id, { id, content: subject, status, ...(activeForm ? { activeForm } : {}) })
     return true
   }
 
   if (toolName === 'TaskCreate') {
-    const currentPlanCompleted =
-      taskMap.size > 0 && Array.from(taskMap.values()).every((task) => task.status === 'completed')
+    if (!state.currentPlanTaskIds && state.lookupBaseStatuses) {
+      for (const [id, base] of state.lookupBaseStatuses) {
+        if (base !== null) continue
+        taskMap.delete(id)
+        state.lookupBaseStatuses.delete(id)
+      }
+    }
+    let currentPlanCompleted = taskMap.size > 0
+    for (const [id, task] of taskMap) {
+      if ((state.lookupBaseStatuses?.get(id) ?? task.status) !== 'completed') {
+        currentPlanCompleted = false
+        break
+      }
+    }
     const currentPlanFromEarlierMessage =
       state.currentPlanTaskIds !== undefined && state.planMessageId !== undefined && state.planMessageId !== messageId
     const listOnlyFromEarlierMessage =
@@ -230,6 +244,7 @@ function applyTaskLedgerPart(
       state.listSnapshotMessageId !== messageId
     if (currentPlanCompleted || currentPlanFromEarlierMessage || listOnlyFromEarlierMessage) {
       taskMap.clear()
+      state.lookupBaseStatuses = undefined
       state.currentPlanTaskIds = new Set()
       state.planMessageId = messageId
       state.listSnapshotMessageId = undefined
@@ -247,6 +262,7 @@ function applyTaskLedgerPart(
       (outputTask ? getTaskId(outputTask) : undefined) ?? outputTextId ?? getNextTaskOrdinalId(taskMap) ?? fallbackId
     const content = (outputTask ? getTaskTitle(outputTask) : undefined) ?? getTaskTitle(inputRecord, id) ?? id
     const activeForm = getTaskActiveText(inputRecord)
+    state.lookupBaseStatuses?.delete(id)
     taskMap.set(id, {
       id,
       content,
@@ -266,17 +282,20 @@ function applyTaskLedgerPart(
       const deleted = (isPlainRecord(output) && output.success === true) || output === `Updated task #${id} deleted`
       if (!deleted) return true
       taskMap.delete(id)
+      state.lookupBaseStatuses?.delete(id)
       state.currentPlanTaskIds?.delete(id)
       return true
     }
     const existing = taskMap.get(id)
+    const base = state.lookupBaseStatuses?.get(id)
+    state.lookupBaseStatuses?.delete(id)
     const status = normalizeTaskStatus(inputRecord.status)
     const content = getTaskTitle(inputRecord, existing?.content ?? id) ?? existing?.content ?? id
     const activeForm = getTaskActiveText(inputRecord) ?? existing?.activeForm
     taskMap.set(id, {
       id,
       content,
-      status: status ?? existing?.status ?? 'pending',
+      status: status ?? (base === undefined ? existing?.status : base) ?? 'pending',
       ...(activeForm ? { activeForm } : {})
     })
     return true
@@ -305,12 +324,14 @@ function applyTaskLedgerPart(
       snapshotTaskIds.add(id)
       if (isDeletedTaskStatus(task.status)) {
         taskMap.delete(id)
+        state.lookupBaseStatuses?.delete(id)
         state.currentPlanTaskIds?.delete(id)
         continue
       }
       const content = getTaskTitle(task, id)
       if (!content) continue
       if (state.currentPlanTaskIds && !state.currentPlanTaskIds.has(id)) continue
+      state.lookupBaseStatuses?.delete(id)
       taskMap.set(id, {
         id,
         content,
@@ -320,6 +341,7 @@ function applyTaskLedgerPart(
     for (const id of taskMap.keys()) {
       if (!snapshotTaskIds.has(id)) {
         taskMap.delete(id)
+        state.lookupBaseStatuses?.delete(id)
         state.currentPlanTaskIds?.delete(id)
       }
     }
@@ -354,12 +376,31 @@ export interface AppliedTaskPlanMessage {
 }
 
 export function createTaskPlanProjector(options?: { includeTaskGet?: boolean }) {
-  const ledgerState: TaskPlanLedgerState = { tasks: new Map() }
+  const { applyMessage } = createTaskPlanProjectorInternal(options)
+  return { applyMessage }
+}
+
+function createTaskPlanProjectorInternal(options?: { includeTaskGet?: boolean }) {
+  let ledgerState: TaskPlanLedgerState = { tasks: new Map() }
+  let inheritedLedger: TaskPlanLedgerState | undefined
   let snapshotEntries: LocalAgentPlanEntry[] | undefined
   let isNativePlanOwner = false
   let activeNativePlanId: string | undefined
 
   return {
+    beginPage() {
+      // Older scope constrains lookups, but page-local writers start with their own ledger.
+      if (
+        ledgerState.tasks.size > 0 ||
+        ledgerState.currentPlanTaskIds !== undefined ||
+        ledgerState.listSnapshotMessageId !== undefined
+      ) {
+        inheritedLedger = ledgerState
+        ledgerState = { tasks: new Map() }
+      } else {
+        ledgerState.lookupBaseStatuses = undefined
+      }
+    },
     applyMessage(messageId: string, parts: readonly CherryMessagePart[]): AppliedTaskPlanMessage {
       let writer: 'tool' | 'native' | 'none' = 'none'
       let storedEntries: LocalAgentPlanEntry[] | undefined
@@ -431,12 +472,35 @@ export function createTaskPlanProjector(options?: { includeTaskGet?: boolean }) 
           continue
         }
 
-        if (applyTaskLedgerPart(ledgerState, part, resolved.canonical, fallbackId, resolved.name, messageId)) {
-          snapshotEntries = undefined
-          isNativePlanOwner = false
-          activeNativePlanId = undefined
-          writer = 'tool'
+        if (resolved.name === 'TaskGet' && inheritedLedger) {
+          if (!applyTaskLedgerPart(inheritedLedger, part, resolved.canonical, fallbackId, 'TaskGet', messageId))
+            continue
+          if (
+            ledgerState.listSnapshotMessageId === undefined &&
+            ledgerState.currentPlanTaskIds === undefined &&
+            !ledgerState.lookupBaseStatuses
+          ) {
+            ledgerState.lookupBaseStatuses = new Map()
+            for (const [id, entry] of inheritedLedger.tasks) {
+              if (ledgerState.tasks.has(id)) continue
+              ledgerState.tasks.set(id, { ...entry })
+              ledgerState.lookupBaseStatuses.set(id, null)
+            }
+          }
+          applyTaskLedgerPart(ledgerState, part, resolved.canonical, fallbackId, 'TaskGet', messageId)
+        } else {
+          if (!applyTaskLedgerPart(ledgerState, part, resolved.canonical, fallbackId, resolved.name, messageId))
+            continue
+          if (resolved.name === 'TaskCreate') {
+            inheritedLedger = undefined
+          } else if (inheritedLedger) {
+            applyTaskLedgerPart(inheritedLedger, part, resolved.canonical, fallbackId, resolved.name, messageId)
+          }
         }
+        snapshotEntries = undefined
+        isNativePlanOwner = false
+        activeNativePlanId = undefined
+        writer = 'tool'
       }
 
       // Older records can retain the snapshot without the tool that produced it.
@@ -468,12 +532,13 @@ export interface LegacyTaskPlanHistoryItem {
  */
 export function synthesizeLegacyHistoryTaskPlans<T extends LegacyTaskPlanHistoryItem>(
   items: readonly T[],
-  options?: { priorItems?: readonly LegacyTaskPlanHistoryItem[]; includeTaskGet?: boolean }
+  options?: { priorItems?: Iterable<LegacyTaskPlanHistoryItem>; includeTaskGet?: boolean }
 ): void {
-  const projector = createTaskPlanProjector({ includeTaskGet: options?.includeTaskGet ?? true })
+  const projector = createTaskPlanProjectorInternal({ includeTaskGet: options?.includeTaskGet ?? true })
   for (const prior of options?.priorItems ?? []) {
     if (prior.role === 'assistant' && prior.parts?.length) projector.applyMessage(prior.id, prior.parts)
   }
+  if (options?.priorItems !== undefined) projector.beginPage()
   for (const item of items) {
     if (item.role !== 'assistant' || !Array.isArray(item.parts) || item.parts.length === 0) continue
 

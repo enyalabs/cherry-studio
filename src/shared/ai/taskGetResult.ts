@@ -67,6 +67,6 @@ export function parseTaskGetResult(output: unknown): TaskGetSummary | undefined 
     status = normalizeTaskStatus((header[3] ?? rest.match(/^Status:[ \t]*([^\r\n]+)/m)?.[1])?.trim().toLowerCase())
     description = rest.match(/^Description:[ \t]*([\s\S]*)/m)?.[1]
   }
-  if (!subject || /^#?\d+$/.test(subject) || !status) return
+  if (!subject || !status) return
   return { id, subject, status, description }
 }

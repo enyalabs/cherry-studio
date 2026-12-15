@@ -528,7 +528,6 @@ describe('historical TaskGet', () => {
       get('Task #7: Example'),
       get('Task #7: \nStatus: completed'),
       get({ task: { id: '7', description: 'Inspect', title: 'Example', status: 'completed' } }),
-      get({ task: { ...task, subject: '#7' } }),
       get({ task: { ...task, status: 'unknown' } }),
       get({ task: { ...task, status: 'deleted' } })
     ]
@@ -652,5 +651,188 @@ describe('historical TaskGet', () => {
   it('keeps an existing synthetic plan intact', () => {
     const saved: CherryMessagePart = { type: 'data-agent-plan', id: 'task-plan', data: { entries: [] } }
     expect(history([get(), saved])).toEqual([[get(), saved]])
+  })
+})
+
+describe('historical TaskGet at a page boundary', () => {
+  const entry = (id: string, status = 'pending', content = 'Task ' + id) => ({ id, content, status })
+  const create = (id: string) =>
+    toolPart('create-' + id, 'TaskCreate', undefined, 'output-available', { subject: 'Task ' + id }, { task: { id } })
+  const get = (id: string, status = 'completed', subject = 'Task ' + id) =>
+    toolPart('get-' + id, 'TaskGet', undefined, 'output-available', { taskId: id }, { task: { id, subject, status } })
+  const list = (...ids: string[]) =>
+    toolPart(
+      'list',
+      'TaskList',
+      undefined,
+      'output-available',
+      {},
+      {
+        tasks: ids.map((id) => ({ id, subject: 'Task ' + id, status: 'pending' }))
+      }
+    )
+  const update = (id: string, status: string) =>
+    toolPart('update-' + id, 'TaskUpdate', undefined, 'output-available', { taskId: id, status }, { success: true })
+  const page = (prior: CherryMessagePart[][], ...groups: CherryMessagePart[][]) => {
+    const items = groups.map((parts, index) => ({ id: 'page-' + index, role: 'assistant', parts }))
+    synthesizeLegacyHistoryTaskPlans(items, {
+      priorItems: prior.map((parts, index) => ({ id: 'prior-' + index, role: 'assistant', parts }))
+    })
+    return items.map(({ parts }) => {
+      const plans = parts.filter((part) => part.type === 'data-agent-plan')
+      expect(plans.length).toBeLessThanOrEqual(1)
+      return plans[0]?.data.entries
+    })
+  }
+  const one = [[create('1')]]
+  const siblings = [[create('7'), create('11')]]
+  const done = (id: string) => entry(id, 'completed')
+
+  it('keeps an independent list before or after an excluded lookup', () => {
+    expect(page(one, [get('2'), list('2')])).toEqual([[entry('2')]])
+    expect(page(one, [get('2')], [list('2')])).toEqual([undefined, [entry('2')]])
+    expect(page(one, [list('2')], [get('3')])).toEqual([[entry('2')], undefined])
+  })
+
+  it('refines a page list without dropping its other tasks in the same or a later reply', () => {
+    expect(page(one, [list('1', '2'), get('1')])).toEqual([[done('1'), entry('2')]])
+    expect(page(one, [list('1', '2')], [get('1')])).toEqual([
+      [entry('1'), entry('2')],
+      [done('1'), entry('2')]
+    ])
+  })
+
+  it('retains scoped siblings across consecutive lookups and resets on fresh creation', () => {
+    expect(page(siblings, [get('7')], [get('11')])).toEqual([
+      [done('7'), entry('11')],
+      [done('7'), done('11')]
+    ])
+    expect(page(siblings, [get('7')], [create('12')])).toEqual([[done('7'), entry('11')], [entry('12')]])
+  })
+
+  it('retains query-only siblings for subsequent updates', () => {
+    for (const prior of [list('11'), get('11', 'pending')]) {
+      expect(page([[prior]], [get('7')], [update('11', 'completed')])).toEqual([
+        [entry('11'), done('7')],
+        [done('11'), done('7')]
+      ])
+    }
+  })
+
+  it('processes lookups between page creates in part order', () => {
+    expect(page(one, [create('11'), get('11', 'in_progress'), create('12')])).toEqual([
+      [entry('11', 'in_progress'), entry('12')]
+    ])
+  })
+
+  it('lets the first confirmed list establish the reset boundary after a lookup', () => {
+    const reply = [list('2'), create('3')]
+    const expected = [entry('2'), entry('3')]
+    expect(page(one, [get('1')], reply)).toEqual([[done('1')], expected])
+    expect(page(one, reply)).toEqual([expected])
+  })
+
+  it('keeps a list and create together after a direct history lookup', () => {
+    const history = createTaskPlanProjector({ includeTaskGet: true })
+    expect(history.applyMessage('lookup', [get('1')]).entries).toEqual([done('1')])
+    expect(history.applyMessage('reply', [list('2'), create('3')]).entries).toEqual([entry('2'), entry('3')])
+  })
+
+  it('retains the first genuine list marker across later lists', () => {
+    expect(page([], [list('1')], [list('2'), create('3')])).toEqual([[entry('1')], [entry('3')]])
+  })
+
+  it('keeps an update after inherited carry when a create discards lookup-only tasks', () => {
+    expect(page(one, [get('1')], [update('2', 'pending'), create('3')])).toEqual([
+      [done('1')],
+      [entry('2', 'pending', '2'), entry('3')]
+    ])
+  })
+
+  it('keeps a page update made before inherited carry', () => {
+    const updated = entry('2', 'pending', '2')
+    const result = page(one, [update('2', 'pending')], [get('1')], [create('3')])
+    expect(result[0]).toEqual([updated])
+    expect(result[1]).toEqual(expect.arrayContaining([updated, done('1')]))
+    expect(result[2]).toEqual([updated, entry('3')])
+  })
+
+  it.each(['#27832', 'Inspect history'])('refines %s without completing the creation scope', (subject) => {
+    const reply = [create('11'), get('11', 'completed', subject), create('12')]
+    const expected = [entry('11', 'completed', subject), entry('12')]
+    expect(page(one, reply)).toEqual([expected])
+    expect(createTaskPlanProjector({ includeTaskGet: true }).applyMessage('reply', reply).entries).toEqual(expected)
+  })
+
+  it('ignores completed lookups between live creates', () => {
+    const reply = [create('11'), get('11', 'completed', '#27832'), create('12')]
+    expect(createTaskPlanProjector().applyMessage('reply', reply).entries).toEqual([entry('11'), entry('12')])
+  })
+
+  it('keeps the original writer status across repeated lookups and subsequent creates', () => {
+    const reply = [create('11'), get('11'), get('11'), create('12'), update('12', 'completed'), create('13')]
+    expect(page(one, reply)).toEqual([[done('11'), done('12'), entry('13')]])
+  })
+
+  it('resets on explicit update completion after a lookup', () => {
+    expect(page(one, [create('11'), get('11'), update('11', 'completed'), create('12')])).toEqual([[entry('12')]])
+  })
+
+  it('resets on confirmed list completion with or without a lookup', () => {
+    const completed = toolPart(
+      'list',
+      'TaskList',
+      undefined,
+      'output-available',
+      {},
+      {
+        tasks: [{ id: '11', subject: 'Task 11', status: 'completed' }]
+      }
+    )
+    expect(page(one, [create('11'), completed, create('12')])).toEqual([[entry('12')]])
+    expect(page(one, [create('11'), get('11'), completed, create('12')])).toEqual([[entry('12')]])
+  })
+
+  it('preserves writer completion when a lookup displays work in progress', () => {
+    const reply = [create('11'), update('11', 'completed'), get('11', 'in_progress'), create('12')]
+    expect(page(one, reply)).toEqual([[entry('12')]])
+  })
+
+  it('uses pending for a title-only update of a lookup-only task', () => {
+    const rename = toolPart('rename', 'TaskUpdate', undefined, 'output-available', { taskId: '1', subject: 'Renamed' })
+    expect(page(one, [get('1')], [rename, create('3')])).toEqual([
+      [done('1')],
+      [entry('1', 'pending', 'Renamed'), entry('3')]
+    ])
+  })
+
+  it('remembers confirmed deletions even when the inherited scope is empty', () => {
+    expect(page([...one, [update('1', 'deleted')]], [get('2')])).toEqual([undefined])
+    expect(page(siblings, [update('7', 'deleted')], [get('7')], [get('11')])).toEqual([[], undefined, [done('11')]])
+  })
+
+  it('respects inherited owners, matching clears and stored snapshot deduplication', () => {
+    const native: CherryMessagePart = {
+      type: 'data-agent-plan',
+      id: 'acp',
+      data: { entries: [{ id: '1', content: 'Active', status: 'pending' }] }
+    }
+    const saved = { ...native, id: 'task-plan' }
+    const empty: CherryMessagePart = { ...native, data: { entries: [] } }
+    const todo = dshToolPart('todo', 'todo_write', 'output-available', {
+      todos: [{ content: 'Active', status: 'pending' }]
+    })
+    for (const owner of [native, empty, todo, saved, create('11')]) {
+      expect(page([[owner]], [get('7')])).toEqual([undefined])
+    }
+    expect(page([[native], [{ ...native, data: { removed: true } }]], [get('7')])).toEqual([[done('7')]])
+    expect(page([[todo], [dshToolPart('clear', 'todo_write', 'output-available', { todos: [] })]], [get('7')])).toEqual(
+      [[done('7')]]
+    )
+    expect(page([[saved]], [get('7'), saved])).toEqual([saved.data.entries])
+  })
+
+  it.each(['#27832', '27832', '#7', '7'])('projects explicit numeric subject %s', (subject) => {
+    expect(page([], [get('7', 'completed', subject)])).toEqual([[entry('7', 'completed', subject)]])
   })
 })
