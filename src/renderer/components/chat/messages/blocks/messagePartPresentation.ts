@@ -4,6 +4,7 @@ import type { LocalAgentPlan } from '@shared/ai/localAgent'
 import type { CherryMessagePart } from '@shared/data/types/message'
 
 import { readCachedCherryCallMeta } from '../tools/model/cherryMetaCache'
+import { projectToolCall } from '../tools/model/projectToolCall'
 
 const HIDDEN_PART_TYPES = new Set([
   'step-start',
@@ -17,8 +18,8 @@ const HIDDEN_PART_TYPES = new Set([
 
 const HIDDEN_TASK_PLAN_TOOL_NAMES = new Set(['TodoWrite', 'todo_write', 'TaskCreate', 'TaskUpdate', 'TaskList'])
 
-function isHiddenTaskPlanToolPart(part: CherryMessagePart): boolean {
-  if (!isToolUIPart(part) || part.state === 'approval-requested') return false
+function isTaskPlanToolPart(part: CherryMessagePart): boolean {
+  if (!isToolUIPart(part)) return false
   const canonical = readCachedCherryCallMeta(part)?.canonicalTool
   const isTaskGet = canonical
     ? canonical.kind === 'task_control' && canonical.action === 'get'
@@ -32,6 +33,12 @@ function isHiddenTaskPlanToolPart(part: CherryMessagePart): boolean {
     )
   }
   return HIDDEN_TASK_PLAN_TOOL_NAMES.has(getToolName(part))
+}
+
+function isHiddenTaskPlanToolPart(part: CherryMessagePart): boolean {
+  if (!isTaskPlanToolPart(part)) return false
+  const phase = projectToolCall(part, 'task-plan-visibility')?.execution.phase
+  return phase !== 'awaiting-approval' && phase !== 'error' && phase !== 'denied'
 }
 
 export function isVisibleAgentPlan(plan: LocalAgentPlan | undefined): boolean {
