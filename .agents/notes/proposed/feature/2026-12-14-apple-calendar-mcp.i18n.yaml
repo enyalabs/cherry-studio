@@ -1,5 +1,5 @@
 # Bilingual-pair consistency record (docs/dev/i18n/README.md).
 # After editing either side, update its counterpart and re-record with:
 #   pnpm docs:check-pairing --write .agents/notes/proposed/feature/2026-12-14-apple-calendar-mcp.md
-2026-12-14-apple-calendar-mcp.md: 8feb6c8429e3b3efb1bfa290dbd6cce4f43ef812
-2026-12-14-apple-calendar-mcp.zh.md: 030e350a104a787d6ea819e212e8f71e0124b47f
+2026-12-14-apple-calendar-mcp.md: 055be88339f6f62278ef46d5e2d7f8a903d183fb
+2026-12-14-apple-calendar-mcp.zh.md: 05139e961e506c6a291b3976d2b31af368bb53d4

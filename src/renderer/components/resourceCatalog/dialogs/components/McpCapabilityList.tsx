@@ -8,6 +8,7 @@ import QuickCreateMcpServerDialog from '@renderer/components/mcp/QuickCreateMcpS
 import { useBuiltinMcpCatalog } from '@renderer/hooks/useBuiltinMcpCatalog'
 import { useMcpRuntimeStatusMap } from '@renderer/hooks/useMcpRuntimeStatus'
 import { useMcpServers } from '@renderer/hooks/useMcpServer'
+import { useRequestCalendarAccessOnEnable } from '@renderer/hooks/useRequestCalendarAccessOnEnable'
 import { getBuiltInMcpServerDescriptionLabelKey } from '@renderer/i18n/label'
 import { toast } from '@renderer/services/toast'
 import { formatErrorMessageWithPrefix } from '@renderer/utils/error'
@@ -47,6 +48,7 @@ export function McpCapabilityList({
   const { t } = useTranslation()
   const catalog = useBuiltinMcpCatalog()
   const { addMcpServer } = useMcpServers()
+  const requestCalendarAccessOnEnable = useRequestCalendarAccessOnEnable()
   const [manualOpen, setManualOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
   // Installs finish after later toggles; bind against the latest selection, not the one at click time.
@@ -64,7 +66,9 @@ export function McpCapabilityList({
 
   const install = async (preset: McpServerPreset) => {
     try {
-      const install = catalog.installFeatured(preset)
+      // The user switched it on, so Apple Calendar asks for access first; auto create installs it silently,
+      // and the tools then tell the user where to grant access.
+      const install = requestCalendarAccessOnEnable(preset).then(() => catalog.installFeatured(preset))
       if (onFeaturedInstall) {
         await onFeaturedInstall(install)
       } else {
