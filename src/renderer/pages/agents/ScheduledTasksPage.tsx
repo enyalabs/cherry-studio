@@ -61,7 +61,6 @@ export default function ScheduledTasksPage() {
   }, [allTasks, selectedTask])
   const ids = useMemo(() => [...new Set(allTasks.map((item) => item.agentId))].sort(), [allTasks])
   const { data: owners } = useQuery('/agents', { query: { ids, limit: 3 * TASKS_PAGE_LIMIT }, enabled: ids.length > 0 })
-  const agents = useMemo(() => new Map(owners?.items.map((agent) => [agent.id, agent])), [owners])
   const names = useMemo(() => new Map(owners?.items.map((agent) => [agent.id, agent.name])), [owners])
   const agentLabels = useMemo(
     () =>
@@ -236,7 +235,6 @@ export default function ScheduledTasksPage() {
       <TaskDetailView
         task={selectedTask}
         agentLabel={agentLabels.get(selectedTask.agentId) ?? selectedTask.agentId}
-        agentType={agents.get(selectedTask.agentId)?.type}
         runs={taskRuns.runs}
         focusRunId={runId}
         hasMore={taskRuns.hasMore}

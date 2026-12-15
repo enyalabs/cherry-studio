@@ -79,7 +79,7 @@
   "agent.session.workspace_status.outside_root": "เส้นทางเวิร์กสเปซของระบบอยู่นอกโฟลเดอร์รากของเวิร์กสเปซที่ระบบจัดการ: {{path}}",
   "agent.session.workspace_status.relocation_pending": "การย้ายเวิร์กสเปซของระบบต้องได้รับการกู้คืน: {{path}}",
   "agent.session.workspace_status.unsupported_type": "ไม่รองรับประเภทเวิร์กสเปซ: {{type}}",
-  "agent.task.converted_heartbeat_name": "Heartbeat · {{agentName}}",
+  "agent.task.converted_heartbeat_name": "Heartbeat ของ {{agentName}}",
   "agent.tools.to_markdown.unsupported_windows_arm64": "ไม่รองรับ to_markdown บน Windows ARM64 เนื่องจากตัวแปลงเอกสารที่มาพร้อมแอปไม่มีบิลด์แบบเนทีฟสำหรับแพลตฟอร์มนี้ การติดตั้งส่วนที่ต้องพึ่งพาใหม่จะไม่แก้ไขข้อจำกัดนี้",
   "apiGateway.docs.description": "HTTP API ที่เข้ากันได้กับ OpenAI, Anthropic และ Gemini สำหรับ Cherry Studio พร้อมด้วยเอนด์พอยต์เฉพาะของ Cherry (โมเดล, ความรู้)",
   "apiGateway.docs.language_switcher_label": "ภาษาของเอกสาร",

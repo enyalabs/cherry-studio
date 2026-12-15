@@ -12,7 +12,7 @@
  */
 
 import { application } from '@application'
-import { agentTaskRunService } from '@data/services/AgentTaskRunService'
+import { agentTaskRunService, RETAINED_RUN_SESSION_MS } from '@data/services/AgentTaskRunService'
 import { agentTaskService } from '@data/services/AgentTaskService'
 import { loggerService } from '@logger'
 import type { JobHandlerFor } from '@main/core/job/types'
@@ -29,9 +29,6 @@ const logger = loggerService.withContext('agentTaskRunRetentionJobHandler')
 const DAY_MS = 86_400_000
 
 export const AGENT_TASK_RUN_RETENTION_JOB = 'agent.task-run-retention'
-
-/** How long the session of a run that did not complete stays readable from its run record. */
-export const RETAINED_RUN_SESSION_MS = 7 * DAY_MS
 
 /** How long an audit record is kept. */
 export const AGENT_TASK_RUN_AUDIT_RETENTION_MS = 180 * DAY_MS

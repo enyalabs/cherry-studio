@@ -429,13 +429,12 @@ const ScheduledRunReportMarker: FC<{
   const { t } = useTranslation()
   const { navigateToRoute } = useMessageListActions()
   const failed = delivery.status === 'failed' || delivery.outcome === 'failed'
-  const label = t('agent.session_delivery.scheduled_run.label', {
-    task: delivery.senderSnapshot?.sessionName.trim() || scheduledRun.taskId
-  })
+  const label = t('agent.session_delivery.scheduled_run.label')
+  const taskName = delivery.senderSnapshot?.sessionName.trim() || scheduledRun.taskId
   const content = (
     <>
       <AlarmClock aria-hidden className="size-3.5 shrink-0" />
-      <span className="min-w-0 truncate">{label}</span>
+      <span className="shrink-0">{label}</span> <span className="ml-1 min-w-0 truncate">{taskName}</span>
     </>
   )
   return (

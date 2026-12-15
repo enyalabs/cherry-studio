@@ -15,6 +15,8 @@ vi.mock('@renderer/services/mainWindowNavigation', () => ({ openRoute }))
 const defaultQuery = mockUseQuery.getMockImplementation()!
 const NOW = new Date('2026-12-16T10:00:00Z').getTime()
 const minutesAgo = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString()
+// The notices render the task name as a bold element, so compare their text without its tags.
+const plain = (key: string, values: Record<string, unknown>) => i18next.t(key, values).replace(/<\/?name>/g, '')
 
 function task(id: string, status: ScheduledTaskEntity['status'], reuseSessionId: string | null): ScheduledTaskEntity {
   return {
@@ -69,7 +71,7 @@ describe('scheduled task conversation', () => {
     render(<TaskConversationNotice sessionId="conv" />)
 
     expect(screen.getByRole('status')).toHaveTextContent(
-      i18next.t('scheduledTasks.conversation.notice.running', { name: 'Task daily', minutes: 5 })
+      plain('scheduledTasks.conversation.notice.running', { name: 'Task daily', minutes: 5 })
     )
   })
 
@@ -78,17 +80,15 @@ describe('scheduled task conversation', () => {
     render(<TaskConversationNotice sessionId="conv" />)
 
     expect(screen.getByRole('status')).toHaveTextContent(
-      i18next.t('scheduledTasks.conversation.notice.queued', { name: 'Task daily' })
+      plain('scheduledTasks.conversation.notice.queued', { name: 'Task daily' })
     )
   })
 
   it.each(['paused', 'missed'] as const)('offers to manage a %s bound task from its conversation', async (status) => {
     serve([task('daily', status, 'conv')])
-    render(<TaskConversationNotice sessionId="conv" />)
+    const { container } = render(<TaskConversationNotice sessionId="conv" />)
 
-    expect(
-      screen.getByText(i18next.t('scheduledTasks.conversation.notice.paused', { name: 'Task daily' }))
-    ).toBeVisible()
+    expect(container).toHaveTextContent(plain('scheduledTasks.conversation.notice.paused', { name: 'Task daily' }))
     await userEvent.click(screen.getByRole('button', { name: i18next.t('scheduledTasks.conversation.manage') }))
     expect(openRoute).toHaveBeenCalledWith('/app/scheduled-tasks', { taskId: 'daily' })
   })

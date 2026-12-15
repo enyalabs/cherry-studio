@@ -1,6 +1,6 @@
 import { AlarmClock, LoaderCircle, Pause } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { useTranslation } from 'react-i18next'
+import { Trans, useTranslation } from 'react-i18next'
 
 import { Button } from '@cherrystudio/ui'
 import { useChatLayoutMode } from '@renderer/components/chat/layout/ChatLayoutModeContext'
@@ -95,9 +95,15 @@ export function TaskConversationNotice({ sessionId }: { sessionId: string }) {
       <ComposerNotice live>
         <LoaderCircle aria-hidden className="size-4 shrink-0 text-info motion-safe:animate-spin" />
         <span className="min-w-0">
-          {minutes === null
-            ? t('scheduledTasks.conversation.notice.queued', { name: task.name })
-            : t('scheduledTasks.conversation.notice.running', { name: task.name, minutes })}
+          <Trans
+            i18nKey={
+              minutes === null
+                ? 'scheduledTasks.conversation.notice.queued'
+                : 'scheduledTasks.conversation.notice.running'
+            }
+            values={{ name: task.name, minutes }}
+            components={{ name: <strong className="mx-0.5 font-semibold" /> }}
+          />
         </span>
       </ComposerNotice>
     )
@@ -107,7 +113,11 @@ export function TaskConversationNotice({ sessionId }: { sessionId: string }) {
     <ComposerNotice>
       <Pause aria-hidden className="size-4 shrink-0 text-foreground-tertiary" />
       <span className="min-w-0 flex-1 text-muted-foreground">
-        {t('scheduledTasks.conversation.notice.paused', { name: task.name })}
+        <Trans
+          i18nKey="scheduledTasks.conversation.notice.paused"
+          values={{ name: task.name }}
+          components={{ name: <strong className="mx-0.5 font-semibold" /> }}
+        />
       </span>
       <Button variant="outline" size="sm" onClick={() => openTask(task.id)}>
         {t('scheduledTasks.conversation.manage')}
