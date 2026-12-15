@@ -1521,6 +1521,7 @@ describe('McpRuntimeService.restartServer (issue #16242)', () => {
     BaseService.resetInstances()
     MockMainCacheServiceUtils.resetMocks()
     getByIdMock.mockReset()
+    onServerChangedMock.mockReset().mockReturnValue({ dispose: vi.fn() })
     mcpCatalogMock.clearSharedToolsCache.mockReset()
     mcpCatalogMock.refreshTools.mockReset().mockResolvedValue(undefined)
     getByIdMock.mockReturnValue({ id: 'server-1', name: 'docs', isActive: true })
@@ -1555,5 +1556,138 @@ describe('McpRuntimeService.restartServer (issue #16242)', () => {
     expect(connect).not.toHaveBeenCalled()
     expect(mcpCatalogMock.refreshTools).not.toHaveBeenCalled()
     expect(MockMainCacheServiceUtils.getSharedCacheValue('mcp.status.server-1')).toMatchObject({ state: 'disabled' })
+  })
+
+  it('ignores stop cancellation while restart is connecting without overwriting disabled status', async () => {
+    const service = new McpRuntimeService()
+    const connecting = createDeferred<void>()
+    vi.spyOn(service as any, 'createConnection').mockImplementation((_server, _context, signal) => {
+      connecting.resolve()
+      return new Promise((_resolve, reject) => {
+        const abortSignal = signal as AbortSignal
+        abortSignal.addEventListener('abort', () => reject(abortSignal.reason), { once: true })
+      })
+    })
+
+    const restarting = service.restartServer('server-1', null)
+    await connecting.promise
+
+    getByIdMock.mockReturnValue({ id: 'server-1', name: 'docs', isActive: false })
+    const stopping = service.stopServer('server-1')
+
+    await expect(restarting).resolves.toBeUndefined()
+    await stopping
+    expect(mcpCatalogMock.refreshTools).not.toHaveBeenCalled()
+    expect(MockMainCacheServiceUtils.getSharedCacheValue('mcp.status.server-1')).toMatchObject({ state: 'disabled' })
+    expect((await service.getServerLogs('server-1')).some((entry) => entry.level === 'error')).toBe(false)
+  })
+
+  it('ignores refresh failure when stop supersedes restart during tool refresh', async () => {
+    const service = new McpRuntimeService()
+    vi.spyOn(service as any, 'createConnection').mockResolvedValue({
+      era: 'modern',
+      close: vi.fn().mockResolvedValue(undefined)
+    })
+    const refreshStarted = createDeferred<void>()
+    const refreshDone = createDeferred<void>()
+    mcpCatalogMock.refreshTools.mockImplementationOnce(() => {
+      refreshStarted.resolve()
+      return refreshDone.promise
+    })
+
+    const restarting = service.restartServer('server-1', null)
+    await refreshStarted.promise
+
+    getByIdMock.mockReturnValue({ id: 'server-1', name: 'docs', isActive: false })
+    await service.stopServer('server-1')
+    refreshDone.reject(new Error('Connection closed'))
+
+    await expect(restarting).resolves.toBeUndefined()
+    expect(MockMainCacheServiceUtils.getSharedCacheValue('mcp.status.server-1')).toMatchObject({ state: 'disabled' })
+  })
+
+  it('lets a newer restart supersede an earlier restart while connecting', async () => {
+    const service = new McpRuntimeService()
+    const firstConnecting = createDeferred<void>()
+    let attempt = 0
+    vi.spyOn(service as any, 'createConnection').mockImplementation((_server, _context, signal) => {
+      attempt += 1
+      if (attempt === 1) {
+        firstConnecting.resolve()
+        return new Promise((_resolve, reject) => {
+          const abortSignal = signal as AbortSignal
+          abortSignal.addEventListener('abort', () => reject(abortSignal.reason), { once: true })
+        })
+      }
+      return Promise.resolve({
+        era: 'modern',
+        close: vi.fn().mockResolvedValue(undefined)
+      })
+    })
+
+    const firstRestart = service.restartServer('server-1', null)
+    await firstConnecting.promise
+
+    const secondRestart = service.restartServer('server-1', null)
+
+    await expect(Promise.all([firstRestart, secondRestart])).resolves.toEqual([undefined, undefined])
+    expect(mcpCatalogMock.refreshTools).toHaveBeenCalledTimes(1)
+    expect(MockMainCacheServiceUtils.getSharedCacheValue('mcp.status.server-1')).toMatchObject({ state: 'connected' })
+    expect((await service.getServerLogs('server-1')).some((entry) => entry.level === 'error')).toBe(false)
+  })
+
+  it('skips tool refresh when stop supersedes restart just as connecting completes', async () => {
+    const service = new McpRuntimeService()
+    vi.spyOn(service as any, 'getOrCreateConnection').mockImplementation(async () => {
+      getByIdMock.mockReturnValue({ id: 'server-1', name: 'docs', isActive: false })
+      await service.stopServer('server-1')
+      return {}
+    })
+
+    await expect(service.restartServer('server-1', null)).resolves.toBeUndefined()
+
+    expect(mcpCatalogMock.refreshTools).not.toHaveBeenCalled()
+    expect(MockMainCacheServiceUtils.getSharedCacheValue('mcp.status.server-1')).toMatchObject({ state: 'disabled' })
+  })
+
+  it('does not record an error status or error log when onChanged cancels a pending connection', async () => {
+    const service = new McpRuntimeService()
+    await (service as any).onInit()
+    const connecting = createDeferred<void>()
+    vi.spyOn(service as any, 'createConnection').mockImplementation((_server, _context, signal) => {
+      connecting.resolve()
+      return new Promise((_resolve, reject) => {
+        const abortSignal = signal as AbortSignal
+        abortSignal.addEventListener('abort', () => reject(abortSignal.reason), { once: true })
+      })
+    })
+
+    const pending = service.listTools('server-1')
+    await connecting.promise
+
+    getByIdMock.mockReturnValue({ id: 'server-1', name: 'docs', isActive: false })
+    onServerChangedMock.mock.calls.at(-1)![0]('server-1')
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    await vi.waitFor(() => expect((service as any).pendingConnections.size).toBe(0))
+    expect(MockMainCacheServiceUtils.getSharedCacheValue('mcp.status.server-1')).not.toMatchObject({ state: 'error' })
+    expect((await service.getServerLogs('server-1')).some((entry) => entry.level === 'error')).toBe(false)
+  })
+
+  it('treats runtime shutdown during a slow close as superseding restartServer', async () => {
+    const service = new McpRuntimeService()
+    const exited = createDeferred<void>()
+    ;(service as any).connections.set(service.getServerKey(getByIdMock('server-1')), { close: () => exited.promise })
+    const connect = vi.spyOn(service as any, 'getOrCreateConnection')
+
+    const restarting = service.restartServer('server-1', null)
+    const stoppingRuntime = (service as any).onStop()
+    exited.resolve()
+
+    await expect(restarting).resolves.toBeUndefined()
+    await stoppingRuntime
+    expect(connect).not.toHaveBeenCalled()
+    expect(mcpCatalogMock.refreshTools).not.toHaveBeenCalled()
+    expect(MockMainCacheServiceUtils.getSharedCacheValue('mcp.status.server-1')).not.toMatchObject({ state: 'error' })
   })
 })

@@ -287,6 +287,7 @@ export class McpRuntimeService extends BaseService {
   protected async onStop(): Promise<void> {
     this.stopping = true
     this.connectionGenerations.clear()
+    this.serverCloseGenerations.clear()
     this.oauthCoordinator.close()
     this.abortActiveToolCalls()
     for (const controller of this.desktopRequests.values()) controller.abort()
@@ -569,18 +570,21 @@ export class McpRuntimeService extends BaseService {
         return connection
       } catch (error) {
         const cancelled = controller.signal.aborted && !UnauthorizedError.isInstance(controller.signal.reason)
-        if (!cancelled && !this.stopping && !this.removedServerIds.has(server.id)) {
+        const stopping = this.stopping || this.isStopped || this.isDestroyed
+        if (!cancelled && !stopping && !this.removedServerIds.has(server.id)) {
           this.recordConnectionFailure(server, error, interactive)
         }
         this.logFailure(server, 'mcp.connect', error, controller.signal)
-        this.setServerStatus(server.id, 'error', error)
-        this.emitServerLog(server, {
-          timestamp: Date.now(),
-          level: 'error',
-          message: `Error activating server: ${error instanceof Error ? error.message : String(error)}`,
-          data: redactSensitive(error),
-          source: 'client'
-        })
+        if (!cancelled && !stopping) {
+          this.setServerStatus(server.id, 'error', error)
+          this.emitServerLog(server, {
+            timestamp: Date.now(),
+            level: 'error',
+            message: `Error activating server: ${error instanceof Error ? error.message : String(error)}`,
+            data: redactSensitive(error),
+            source: 'client'
+          })
+        }
         throw error
       }
     })().finally(() => {
@@ -1466,14 +1470,17 @@ export class McpRuntimeService extends BaseService {
     catalog.clearSharedToolsCache(server.id)
     const closing = this.closeConnectionsForServer(server.id)
     const closeGeneration = this.serverCloseGenerations.get(server.id)
+    const superseded = () => this.serverCloseGenerations.get(server.id) !== closeGeneration
     await closing
     catalog.clearSharedToolsCache(server.id)
     // A stop, disable or config change that closed the server while the old process exited supersedes this restart.
-    if (this.serverCloseGenerations.get(server.id) !== closeGeneration) return
+    if (superseded()) return
     try {
       await this.getOrCreateConnection(server, requestContext)
+      if (superseded()) return
       await catalog.refreshTools(server.id)
     } catch (error) {
+      if (superseded()) return
       this.logFailure(server, 'mcp.restart', error)
       this.setServerStatus(server.id, 'error', error)
       throw error
