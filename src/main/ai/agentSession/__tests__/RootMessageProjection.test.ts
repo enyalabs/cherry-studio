@@ -2055,6 +2055,51 @@ it('keeps a creation and its stored snapshot together across the batch boundary'
   expect(history.check(1)).toEqual([[taskEntry('7', 'completed')]])
 })
 
+it.each(['full history', 'one-message page', 'singleton refresh'])(
+  'restores TaskGet in the TaskCreate rollback slot after save and reopen on %s',
+  (mode) => {
+    const f = fixture()
+    const first = f.reply()
+    f.projection.accept(
+      f.update([{ id: 'previous', role: 'assistant', parts: [createTask('7'), createTask('11')] }]),
+      first
+    )
+    f.save(first)
+    const second = f.reply()
+    const pending: DynamicToolUIPart = {
+      type: 'dynamic-tool',
+      toolName: 'TaskCreate',
+      toolCallId: 'failed',
+      input: { subject: 'Wrong' },
+      state: 'input-available'
+    }
+    f.projection.accept(f.update([{ id: 'current', role: 'assistant', parts: [taskGet('7'), pending] }]), second)
+    f.projection.changePart({
+      type: 'message.tool-output',
+      part: 1,
+      ref: { session: { backendId: runtimeId('test'), id: runtimeId('thread') }, id: runtimeId('current') },
+      tool: { ...pending, state: 'output-error', errorText: 'Cannot create' }
+    })
+    f.save(second)
+
+    const stored = () => messages.getStoredMessageParts(f.sessionId, second)
+    const before = stored()
+    const rollback = { type: 'data-agent-plan', id: 'task-plan', data: {} }
+    expect(f.reopen().parts(second)).toContainEqual(rollback)
+    const item =
+      mode === 'singleton refresh'
+        ? messages.getSessionMessage(f.sessionId, second, deferred)
+        : messages.listSessionMessages(f.sessionId, { ...deferred, limit: mode === 'full history' ? 2 : 1 }).items[0]
+    expect(item.id).toBe(second)
+    expect(item.data.parts?.filter((part) => part.type === 'data-agent-plan')).toEqual([
+      { ...rollback, data: { entries: [taskEntry('7', 'completed'), taskEntry('11')] } }
+    ])
+    expect(item.partIds).toEqual(before.map((part) => part.partId))
+    expect(item.partPositions).toEqual(before.map((part) => part.pos ?? null))
+    expect(stored()).toEqual(before)
+  }
+)
+
 it.each(['live', 'interrupted'])('rolls back an optimistic TodoWrite on %s failure through save and reopen', (mode) => {
   const f = fixture()
   const first = f.reply()

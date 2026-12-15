@@ -218,13 +218,20 @@ function settledTaskGet(part: ToolPart, output: unknown) {
   return parseTaskGetResult(output)
 }
 
-function hasSyntheticPlan(parts: readonly CherryMessagePart[]) {
-  return parts.some((part) => part.type === 'data-agent-plan' && part.id === SYNTHETIC_TASK_PLAN_DATA_ID)
+function syntheticPlanSlot(parts: readonly CherryMessagePart[]): 'stored' | 'append' | number {
+  let rollbackIndex: number | undefined
+  for (const [index, part] of parts.entries()) {
+    if (part.type !== 'data-agent-plan' || part.id !== SYNTHETIC_TASK_PLAN_DATA_ID) continue
+    // ReplyLedger rolls back an optimistic plan with {}. Even { entries: [] } is a stored snapshot.
+    if (rollbackIndex !== undefined || !isPlainRecord(part.data) || Object.keys(part.data).length > 0) return 'stored'
+    rollbackIndex = index
+  }
+  return rollbackIndex ?? 'append'
 }
 
 export function hasHistoricalTaskGetCandidate(parts: readonly CherryMessagePart[]): boolean {
   return (
-    !hasSyntheticPlan(parts) &&
+    syntheticPlanSlot(parts) !== 'stored' &&
     parts.some((part) => {
       if (!isToolUIPart(part) || hasParentToolCallId(part)) return false
       const resolved = resolveEligibleTaskPlanTool(part, true)
@@ -629,16 +636,19 @@ export function synthesizeLegacyHistoryTaskPlans<T extends LegacyTaskPlanHistory
     const outcome = projector.applyMessage(item.id, item.parts)
     if (outcome.writer !== 'tool' || outcome.entries === undefined) continue
 
-    if (hasSyntheticPlan(item.parts)) continue
+    const slot = syntheticPlanSlot(item.parts)
+    if (slot === 'stored') continue
 
-    item.parts = [
-      ...item.parts,
-      {
-        type: 'data-agent-plan',
-        id: SYNTHETIC_TASK_PLAN_DATA_ID,
-        data: { entries: outcome.entries }
-      }
-    ]
+    const plan: CherryMessagePart = {
+      type: 'data-agent-plan',
+      id: SYNTHETIC_TASK_PLAN_DATA_ID,
+      data: { entries: outcome.entries }
+    }
+    if (slot !== 'append') {
+      if (options?.includeTaskGet !== false) item.parts = item.parts.with(slot, plan)
+      continue
+    }
+    item.parts = [...item.parts, plan]
     if (Array.isArray(item.partIds)) {
       item.partIds = [...item.partIds, `${SYNTHETIC_TASK_PLAN_DATA_ID}:${item.id}`]
     }

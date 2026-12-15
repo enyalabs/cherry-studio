@@ -702,6 +702,19 @@ describe('historical TaskGet at a page boundary', () => {
     expect(page(siblings, [get('7'), failed])).toEqual([[done('7'), entry('11')]])
   })
 
+  it('fills a TaskCreate rollback marker on the lookup page but respects an explicit clear', () => {
+    const failed = toolPart('failed', 'TaskCreate', undefined, 'output-error', { subject: 'Wrong' })
+    const rollback: CherryMessagePart = { type: 'data-agent-plan', id: 'task-plan', data: {} }
+    const reply = [get('7'), failed, rollback]
+    expect.soft(hasHistoricalTaskGetCandidate(reply)).toBe(true)
+    expect.soft(page(siblings, reply)).toEqual([[done('7'), entry('11')]])
+    expect(rollback.data).toEqual({})
+
+    const clear = [get('7'), failed, { ...rollback, data: { entries: [] } }]
+    expect(hasHistoricalTaskGetCandidate(clear)).toBe(false)
+    expect(page(siblings, clear)).toEqual([[]])
+  })
+
   it('keeps an independent list before or after an excluded lookup', () => {
     expect(page(one, [get('2'), list('2')])).toEqual([[entry('2')]])
     expect(page(one, [get('2')], [list('2')])).toEqual([undefined, [entry('2')]])
