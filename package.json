@@ -482,7 +482,7 @@
     "lucide-react": "^0.545.0",
     "macos-release": "^3.4.0",
     "magic-string": "0.30.21",
-    "markdown-it": "^14.1.1",
+    "markdown-it": "^14.3.3",
     "mdast-util-from-markdown": "^2.0.2",
     "mediabunny": "1.58.0",
     "micromark-util-types": "^2.0.2",
