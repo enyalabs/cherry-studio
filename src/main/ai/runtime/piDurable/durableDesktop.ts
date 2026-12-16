@@ -20,6 +20,7 @@ import { prepareAgentSessionWorkspaceDirectory } from '../agentSessionWorkspace'
 import { TerminalTools, terminalToolSchemas } from '../terminal/TerminalTools'
 import type { AgentRuntimeConnectInput, AgentRuntimeEvent } from '../types'
 import { createDurableMcp } from './durableMcp'
+import { createDurableMediaExtension, resolvePiDurableMediaPolicy } from './durableMediaExtension'
 import { buildDurablePrompt } from './durablePrompt'
 import { type DurableSandbox, prepareDurableSandbox } from './durableSandbox'
 import { withDurableShellTimeout } from './durableShellTimeout'
@@ -188,6 +189,8 @@ export async function prepareDurableDesktop(
     registry.install(mcp.extension)
     const desktopExtensionName = 'cherry.desktop'
     const childDesktopExtensionName = 'cherry.desktop-child'
+    let mediaPolicy = resolvePiDurableMediaPolicy(snapshot.provider, snapshot.model)
+    registry.install(createDurableMediaExtension({ getRoutePolicy: () => mediaPolicy }))
     registry.install(native.defineExtension({ name: desktopExtensionName, sections: prompt.sections }))
     registry.install(native.defineExtension({ name: childDesktopExtensionName, sections: prompt.childSections }))
     if (namespace) {
@@ -263,6 +266,7 @@ export async function prepareDurableDesktop(
           next.modelId,
           next.knowledgeBaseIds
         )
+        mediaPolicy = resolvePiDurableMediaPolicy(current.provider, current.model)
         const names = resolvePiDisabledTools(disabledNames(current.agent), mcp.metadata)
         const mode = next.permissionModeOverride ?? current.agent.configuration?.permission_mode ?? 'default'
         // The approval gate reads the mode per tool call, so a change applies mid-turn from the next call.

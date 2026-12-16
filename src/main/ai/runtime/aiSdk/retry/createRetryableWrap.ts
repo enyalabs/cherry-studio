@@ -36,6 +36,7 @@ import { chatStreamOptionsRetry } from './chatStreamOptionsRetry'
 import { chatTokenFieldRetry } from './chatTokenFieldRetry'
 import { insufficientCreditRetry } from './insufficientCreditRetry'
 import { outputTokenRetry } from './outputTokenRetry'
+import { MAX_REACTIVE_MEDIA_RETRIES, reactiveMediaRetry } from './reactiveMediaRetry'
 import { responsesDeveloperRoleRetry } from './responsesDeveloperRoleRetry'
 import { createModelRetryEvents } from './retryEvents'
 import type { RetryPolicy } from './retryPolicy'
@@ -135,7 +136,8 @@ export function createRetryableWrap(options: CreateRetryableWrapOptions): WrapLa
         chatStreamOptionsRetry(options.requestRepairRetries),
         ...(options.repairResponsesDeveloperRole ? [responsesDeveloperRoleRetry] : []),
         outputTokenRetry(options.requestRepairRetries),
-        insufficientCreditRetry(options.requestRepairRetries)
+        insufficientCreditRetry(options.requestRepairRetries),
+        reactiveMediaRetry(Math.min(options.requestRepairRetries, MAX_REACTIVE_MEDIA_RETRIES))
       ]
     : []
   if (

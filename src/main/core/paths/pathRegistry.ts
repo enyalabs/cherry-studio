@@ -317,7 +317,8 @@ export function buildPathRegistry() {
     'feature.plugins.packages': path.join(appUserDataData, 'PluginsPackages'),
     'feature.plugins.staging': path.join(appTemp, 'plugin-install'),
 
-    // Files / Notes / Knowledgebase
+    // Files / Notes / Knowledgebase / AI media variant cache
+    'feature.ai.media_cache': path.join(appUserData, 'Cache', 'AiMedia'),
     'feature.files.data': path.join(appUserDataData, 'Files'),
     'feature.notes.data': path.join(appUserDataData, 'Notes'),
     'feature.knowledgebase.data': path.join(appUserDataData, 'KnowledgeBase'),

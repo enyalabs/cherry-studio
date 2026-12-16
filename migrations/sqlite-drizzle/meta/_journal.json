@@ -406,6 +406,13 @@
       "when": 1797337667258,
       "tag": "0057_painting_requested_size",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "6",
+      "when": 1797425830238,
+      "tag": "0058_lean_squirrel_girl",
+      "breakpoints": true
     }
   ],
   "version": "7"
