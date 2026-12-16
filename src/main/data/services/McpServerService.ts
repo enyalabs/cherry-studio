@@ -18,7 +18,7 @@ import { pluginComponentService } from '@data/services/PluginComponentService'
 import { loggerService } from '@logger'
 import { Emitter } from '@main/core/lifecycle'
 import { defaultAppHeaders, mergeHeaders } from '@main/utils/http'
-import { DataApiErrorFactory } from '@shared/data/api/errors'
+import { DataApiErrorFactory, ErrorCode } from '@shared/data/api/errors'
 import type {
   CreateMcpServerDto,
   InstallMcpServerPresetDto,
@@ -74,6 +74,28 @@ function sanitizeClientServerDto<T extends Record<string, unknown>>(dto: T): Omi
   const copy = { ...dto }
   delete copy.sourcePluginId
   return copy
+}
+
+function isSameMcpServerConfig(server: CreateMcpServerDto, config: CreateMcpServerDto): boolean {
+  const type = config.type ?? (config.baseUrl ? 'sse' : 'stdio')
+  const pathValue = (env: Record<string, string> | undefined) =>
+    Object.entries(env ?? {})
+      .filter(([key]) => key.toLowerCase() === 'path')
+      .at(-1)?.[1]
+  if (server.name !== config.name || server.installSource === 'builtin' || server.type === 'inMemory') return false
+  if ((server.type ?? (server.baseUrl ? 'sse' : 'stdio')) !== type || (server.baseUrl ?? '') !== (config.baseUrl ?? ''))
+    return false
+  if (type !== 'stdio')
+    return isEqual(mergeHeaders(defaultAppHeaders(), server.headers), mergeHeaders(defaultAppHeaders(), config.headers))
+  return (
+    (server.command ?? '').trim() === (config.command ?? '').trim() &&
+    isEqual(server.args ?? [], config.args ?? []) &&
+    isEqual(server.env ?? {}, config.env ?? {}) &&
+    (process.platform !== 'win32' || pathValue(server.env) === pathValue(config.env)) &&
+    (server.cwd ?? '') === (config.cwd ?? '') &&
+    (server.registryUrl ?? '') === (config.registryUrl ?? '') &&
+    (server.dxtPath ?? '') === (config.dxtPath ?? '')
+  )
 }
 
 export class McpServerService {
@@ -171,43 +193,53 @@ export class McpServerService {
     )
   }
 
-  findByConfig(
-    config: Pick<
-      CreateMcpServerDto,
-      'name' | 'type' | 'command' | 'args' | 'env' | 'baseUrl' | 'headers' | 'registryUrl' | 'dxtPath'
-    >
-  ): McpServer | undefined {
-    const type = config.type ?? (config.baseUrl ? 'sse' : 'stdio')
-    const pathValue = (env: Record<string, string> | undefined) =>
-      Object.entries(env ?? {})
-        .filter(([key]) => key.toLowerCase() === 'path')
-        .at(-1)?.[1]
-    return this.selectWithComponent(this.db)
+  findByConfig(config: CreateMcpServerDto): McpServer | undefined {
+    return this.findByConfigTx(this.db, config)
+  }
+
+  private findByConfigTx(tx: DbOrTx, config: CreateMcpServerDto): McpServer | undefined {
+    return this.selectWithComponent(tx)
       .where(eq(mcpServerTable.name, config.name))
       .orderBy(asc(mcpServerTable.createdAt), asc(mcpServerTable.id))
       .all()
       .map((row) => rowToMcpServer(row.server, row.component))
-      .find((server) => {
-        if (server.installSource === 'builtin' || server.type === 'inMemory') return false
-        if (
-          (server.type ?? (server.baseUrl ? 'sse' : 'stdio')) !== type ||
-          (server.baseUrl ?? '') !== (config.baseUrl ?? '')
-        )
-          return false
-        if (type !== 'stdio')
-          return isEqual(
-            mergeHeaders(defaultAppHeaders(), server.headers),
-            mergeHeaders(defaultAppHeaders(), config.headers)
-          )
-        return (
-          (server.command ?? '').trim() === (config.command ?? '').trim() &&
-          isEqual(server.args ?? [], config.args ?? []) &&
-          isEqual(server.env ?? {}, config.env ?? {}) &&
-          (process.platform !== 'win32' || pathValue(server.env) === pathValue(config.env)) &&
-          (server.registryUrl ?? '') === (config.registryUrl ?? '') &&
-          (server.dxtPath ?? '') === (config.dxtPath ?? '')
-        )
+      .find((server) => isSameMcpServerConfig(server, config))
+  }
+
+  importMany(dtos: CreateMcpServerDto[]): McpServer[] {
+    return application.get('DbService').withWriteTx((tx) => {
+      for (const dto of dtos) this.validateName(dto.name)
+
+      const duplicates = new Set<string>()
+      const byName = new Map<string, CreateMcpServerDto[]>()
+      for (const dto of dtos) {
+        const previous = byName.get(dto.name) ?? []
+        if (this.findByConfigTx(tx, dto) || previous.some((server) => isSameMcpServerConfig(server, dto))) {
+          duplicates.add(dto.name)
+        }
+        previous.push(dto)
+        byName.set(dto.name, previous)
+      }
+
+      if (duplicates.size) {
+        const identifiers = [...duplicates]
+        throw DataApiErrorFactory.create(ErrorCode.CONFLICT, `MCP server already exists: ${identifiers.join(', ')}`, {
+          resource: 'McpServer',
+          description: 'Duplicate MCP server configuration',
+          identifiers
+        })
+      }
+
+      return dtos.map((dto) => {
+        const { sortOrder, isActive, ...rest } = sanitizeClientServerDto(dto)
+        const [row] = tx
+          .insert(mcpServerTable)
+          .values({ ...rest, sortOrder: sortOrder ?? 0, isActive: isActive ?? false })
+          .returning()
+          .all()
+        return rowToMcpServer(row)
       })
+    })
   }
 
   /**

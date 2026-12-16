@@ -29,6 +29,87 @@ describe('McpServerService', () => {
     return values
   }
 
+  describe('importMany', () => {
+    const server = {
+      name: 'qa_json_probe',
+      command: 'npx',
+      args: ['-y', '@modelcontextprotocol/server-everything'],
+      env: { MODE: 'test' }
+    }
+    const remote = {
+      name: server.name,
+      type: 'sse' as const,
+      baseUrl: 'https://example.com/mcp',
+      headers: { Accept: 'application/json' }
+    }
+
+    it('refuses a repeat import after activation without changing the original row', async () => {
+      const submit = (installedAt: number) =>
+        mcpServerHandlers['/mcp-servers/import'].POST({
+          body: {
+            servers: [
+              {
+                ...server,
+                baseUrl: '',
+                isActive: false,
+                installSource: 'manual',
+                isTrusted: true,
+                installedAt,
+                trustedAt: installedAt
+              }
+            ]
+          },
+          query: undefined,
+          params: {} as never
+        })
+      await expect(submit(100)).resolves.toMatchObject([server])
+      const [created] = mcpServerService.list({}).items
+      const active = mcpServerService.update(created.id, { isActive: true })
+      await expect(submit(200)).rejects.toMatchObject({
+        code: ErrorCode.CONFLICT,
+        details: { resource: 'McpServer', identifiers: [server.name] }
+      })
+      expect(mcpServerService.list({}).items).toEqual([active])
+    })
+
+    it('preserves distinct connections and display names across and within imports', () => {
+      mcpServerService.importMany([server, remote])
+      const variants = [
+        { ...server, command: 'node' },
+        { ...server, args: ['other'] },
+        { ...server, env: { MODE: 'prod' } },
+        { ...server, env: { MODE: 'dev' } },
+        { ...server, cwd: '/tmp' },
+        { ...server, name: 'other' },
+        { ...remote, type: 'streamableHttp' as const },
+        { ...remote, baseUrl: 'https://other.example.com' },
+        { ...remote, headers: { Accept: 'text/plain' } }
+      ]
+      expect(mcpServerService.importMany(variants)).toMatchObject(variants)
+      expect(mcpServerService.list({}).total).toBe(variants.length + 2)
+    })
+
+    it('rejects a mixed batch with a plugin conflict before inserting any rows', async () => {
+      await seedServer({ ...server, installSource: 'plugin', sourcePluginId: 'demo' })
+      const before = mcpServerService.list({})
+      expect(() => mcpServerService.importMany([{ ...server, name: 'new' }, server])).toThrow(
+        expect.objectContaining({ code: ErrorCode.CONFLICT })
+      )
+      expect(mcpServerService.list({})).toEqual(before)
+    })
+
+    it('reports each duplicate name once and writes nothing for repeats within a batch', () => {
+      const other = { ...remote, name: 'other' }
+      expect(() => mcpServerService.importMany([server, server, server, other, other])).toThrow(
+        expect.objectContaining({
+          code: ErrorCode.CONFLICT,
+          details: expect.objectContaining({ identifiers: [server.name, other.name] })
+        })
+      )
+      expect(mcpServerService.list({}).total).toBe(0)
+    })
+  })
+
   describe('installPreset', () => {
     it('reuses the preset across marketplace and featured install without adopting a same-name custom server', async () => {
       const name = BuiltinMcpServerNames.python

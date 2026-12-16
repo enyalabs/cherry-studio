@@ -11,6 +11,7 @@ import { useMcpServers } from '@renderer/hooks/useMcpServer'
 import { getBuiltInMcpServerDescriptionLabelKey } from '@renderer/i18n/label'
 import { toast } from '@renderer/services/toast'
 import { formatErrorMessageWithPrefix } from '@renderer/utils/error'
+import { createMcpServersSequentially } from '@renderer/utils/mcpServerDraft'
 import { toFeaturedMcpId } from '@renderer/utils/resourceCatalog'
 import type { CreateMcpServerDto } from '@shared/data/api/schemas/mcpServers'
 import type { McpServerPreset } from '@shared/data/presets/mcpServers'
@@ -46,7 +47,7 @@ export function McpCapabilityList({
 }) {
   const { t } = useTranslation()
   const catalog = useBuiltinMcpCatalog()
-  const { addMcpServer } = useMcpServers()
+  const { addMcpServer, importMcpServers } = useMcpServers()
   const [manualOpen, setManualOpen] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
   // Installs finish after later toggles; bind against the latest selection, not the one at click time.
@@ -102,8 +103,7 @@ export function McpCapabilityList({
   ]
 
   const createServers = async (dtos: CreateMcpServerDto[]): Promise<McpServer[]> => {
-    const created: McpServer[] = []
-    for (const dto of dtos) created.push(await addMcpServer(dto))
+    const created = await (importMcpServers?.(dtos) ?? createMcpServersSequentially(dtos, addMcpServer))
     setImportOpen(false)
     toast.success(t('settings.mcp.addSuccess'))
     bind(created.map((server) => server.id))

@@ -38,6 +38,7 @@ import { useMcpServers } from '@renderer/hooks/useMcpServer'
 import { ipcApi } from '@renderer/ipc'
 import { toast } from '@renderer/services/toast'
 import { matchKeywordsInString } from '@renderer/utils/match'
+import { createMcpServersSequentially } from '@renderer/utils/mcpServerDraft'
 import { isExportableMcpServer, serializeMcpServersForExport } from '@renderer/utils/mcpTransfer'
 import { cn } from '@renderer/utils/style'
 import type { CreateMcpServerDto } from '@shared/data/api/schemas/mcpServers'
@@ -63,7 +64,7 @@ const FILTER_OPTIONS: { value: McpServerFilter; labelKey?: string; label?: strin
 ]
 
 const McpServersList: FC = () => {
-  const { mcpServers, addMcpServer, reorderMcpServers, refetch } = useMcpServers()
+  const { mcpServers, addMcpServer, importMcpServers, reorderMcpServers, refetch } = useMcpServers()
   const { t } = useTranslation()
   const navigate = useNavigate()
   const extensionsCtx = useOptionalExtensionsContext()
@@ -215,15 +216,12 @@ const McpServersList: FC = () => {
 
   const handleAddServerSuccess = useCallback(
     async (dtos: CreateMcpServerDto[]): Promise<McpServer[]> => {
-      const created: McpServer[] = []
-      for (const dto of dtos) {
-        created.push(await addMcpServer(dto))
-      }
+      const created = await (importMcpServers?.(dtos) ?? createMcpServersSequentially(dtos, addMcpServer))
       setIsAddModalVisible(false)
       toast.success(t('settings.mcp.addSuccess'))
       return created
     },
-    [addMcpServer, t]
+    [addMcpServer, importMcpServers, t]
   )
 
   const handleProtocolInstall = useCallback(async () => {
