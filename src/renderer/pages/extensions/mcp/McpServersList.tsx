@@ -38,7 +38,6 @@ import { useMcpServers } from '@renderer/hooks/useMcpServer'
 import { ipcApi } from '@renderer/ipc'
 import { toast } from '@renderer/services/toast'
 import { matchKeywordsInString } from '@renderer/utils/match'
-import { createMcpServersSequentially } from '@renderer/utils/mcpServerDraft'
 import { isExportableMcpServer, serializeMcpServersForExport } from '@renderer/utils/mcpTransfer'
 import { cn } from '@renderer/utils/style'
 import type { CreateMcpServerDto } from '@shared/data/api/schemas/mcpServers'
@@ -216,12 +215,12 @@ const McpServersList: FC = () => {
 
   const handleAddServerSuccess = useCallback(
     async (dtos: CreateMcpServerDto[]): Promise<McpServer[]> => {
-      const created = await (importMcpServers?.(dtos) ?? createMcpServersSequentially(dtos, addMcpServer))
+      const created = await importMcpServers(dtos)
       setIsAddModalVisible(false)
       toast.success(t('settings.mcp.addSuccess'))
       return created
     },
-    [addMcpServer, importMcpServers, t]
+    [importMcpServers, t]
   )
 
   const handleProtocolInstall = useCallback(async () => {

@@ -72,6 +72,61 @@ describe('McpServerService', () => {
       expect(mcpServerService.list({}).items).toEqual([active])
     })
 
+    it('persists default order and inactive state for a minimal import', () => {
+      const [created] = mcpServerService.importMany([{ name: 'minimal', command: 'npx' }])
+      expect(mcpServerService.getById(created.id)).toMatchObject({ sortOrder: 0, isActive: false })
+    })
+
+    it('replays a committed import through the endpoint only for the same submission', async () => {
+      const submit = (idempotencyKey: string) =>
+        mcpServerHandlers['/mcp-servers/import'].POST({
+          body: { servers: [server], idempotencyKey },
+          query: undefined,
+          params: {} as never
+        })
+      const created = await submit('first')
+      await expect(submit('first')).resolves.toEqual(created)
+      await expect(submit('second')).rejects.toMatchObject({ code: ErrorCode.CONFLICT })
+      expect(mcpServerService.list({}).items).toEqual(created)
+    })
+
+    it('does not replay a different payload or cache a failed import', () => {
+      const options = { idempotencyKey: 'retry' }
+      const [created] = mcpServerService.importMany([server], options)
+      expect(mcpServerService.importMany([server], options)).toEqual([created])
+      expect(() => mcpServerService.importMany([server, remote], options)).toThrow(
+        expect.objectContaining({ code: ErrorCode.CONFLICT })
+      )
+      expect(mcpServerService.importMany([server], options)).toEqual([created])
+      expect(mcpServerService.list({}).total).toBe(1)
+    })
+
+    it('restores same-name exports with different timeouts, tool policies or metadata only once', () => {
+      const base = { ...server, type: 'stdio' as const, timeout: 30 }
+      const backup = [
+        base,
+        { ...base, timeout: 120 },
+        { ...base, longRunning: true },
+        { ...base, disabledTools: ['read'] },
+        { ...base, disabledAutoApproveTools: ['write'] },
+        { ...base, description: 'Local' }
+      ]
+      const restored = mcpServerService.importMany(backup)
+      expect(restored).toMatchObject(backup)
+      expect(mcpServerService.list({}).items).toEqual(expect.arrayContaining(restored))
+      expect(() => mcpServerService.importMany(backup)).toThrow(expect.objectContaining({ code: ErrorCode.CONFLICT }))
+      expect(mcpServerService.list({}).total).toBe(backup.length)
+    })
+
+    it('ignores tool order and omitted defaults when checking a saved import', () => {
+      mcpServerService.importMany([{ ...server, disabledTools: ['read', 'write'] }])
+      expect(() =>
+        mcpServerService.importMany([
+          { ...server, disabledTools: ['write', 'read'], disabledAutoApproveTools: [], longRunning: false, tags: [] }
+        ])
+      ).toThrow(expect.objectContaining({ code: ErrorCode.CONFLICT }))
+    })
+
     it('preserves distinct connections and display names across and within imports', () => {
       mcpServerService.importMany([server, remote])
       const variants = [
@@ -83,6 +138,8 @@ describe('McpServerService', () => {
         { ...server, name: 'other' },
         { ...remote, type: 'streamableHttp' as const },
         { ...remote, baseUrl: 'https://other.example.com' },
+        { ...server, headers: { Accept: 'text/plain' } },
+        { ...remote, env: { MODE: 'prod' } },
         { ...remote, headers: { Accept: 'text/plain' } }
       ]
       expect(mcpServerService.importMany(variants)).toMatchObject(variants)
@@ -141,6 +198,13 @@ describe('McpServerService', () => {
       args: ['-y', 'my-server'],
       env: { API_KEY: 'test', OTHER: 'x' }
     }
+
+    it('matches an existing working directory when the installer omits cwd', async () => {
+      await seedServer({ ...config, cwd: '/work/app' })
+      expect(mcpServerService.findByConfig(config)).toMatchObject({ id: 'srv-1', cwd: '/work/app' })
+      const [created] = mcpServerService.importMany([config])
+      expect(created.id).not.toBe('srv-1')
+    })
 
     it('finds an equivalent stdio definition independent of ordinary object key order', async () => {
       await seedServer({ env: { OTHER: 'x', API_KEY: 'test' } })

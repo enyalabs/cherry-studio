@@ -12,7 +12,7 @@ import { isEqual } from 'es-toolkit/compat'
 import { application } from '@application'
 import { mcpServerTable } from '@data/db/schemas/mcpServer'
 import { type PluginComponentRow, pluginComponentTable } from '@data/db/schemas/pluginComponent'
-import type { DbOrTx } from '@data/db/types'
+import type { DbOrTx, DbType } from '@data/db/types'
 import { agentService } from '@data/services/AgentService'
 import { pluginComponentService } from '@data/services/PluginComponentService'
 import { loggerService } from '@logger'
@@ -76,12 +76,13 @@ function sanitizeClientServerDto<T extends Record<string, unknown>>(dto: T): Omi
   return copy
 }
 
-function isSameMcpServerConfig(server: CreateMcpServerDto, config: CreateMcpServerDto): boolean {
+const pathValue = (env: Record<string, string> | undefined) =>
+  Object.entries(env ?? {})
+    .filter(([key]) => key.toLowerCase() === 'path')
+    .at(-1)?.[1]
+
+function isSameConnectionConfig(server: CreateMcpServerDto, config: CreateMcpServerDto): boolean {
   const type = config.type ?? (config.baseUrl ? 'sse' : 'stdio')
-  const pathValue = (env: Record<string, string> | undefined) =>
-    Object.entries(env ?? {})
-      .filter(([key]) => key.toLowerCase() === 'path')
-      .at(-1)?.[1]
   if (server.name !== config.name || server.installSource === 'builtin' || server.type === 'inMemory') return false
   if ((server.type ?? (server.baseUrl ? 'sse' : 'stdio')) !== type || (server.baseUrl ?? '') !== (config.baseUrl ?? ''))
     return false
@@ -92,13 +93,55 @@ function isSameMcpServerConfig(server: CreateMcpServerDto, config: CreateMcpServ
     isEqual(server.args ?? [], config.args ?? []) &&
     isEqual(server.env ?? {}, config.env ?? {}) &&
     (process.platform !== 'win32' || pathValue(server.env) === pathValue(config.env)) &&
-    (server.cwd ?? '') === (config.cwd ?? '') &&
     (server.registryUrl ?? '') === (config.registryUrl ?? '') &&
     (server.dxtPath ?? '') === (config.dxtPath ?? '')
   )
 }
 
+function importedConfig(server: CreateMcpServerDto) {
+  const type = server.type ?? (server.baseUrl ? 'sse' : 'stdio')
+  return {
+    name: server.name,
+    type,
+    baseUrl: server.baseUrl ?? '',
+    headers: type === 'stdio' ? (server.headers ?? {}) : mergeHeaders(defaultAppHeaders(), server.headers),
+    command: (server.command ?? '').trim(),
+    args: server.args ?? [],
+    env: server.env ?? {},
+    path: process.platform === 'win32' && type === 'stdio' ? pathValue(server.env) : undefined,
+    cwd: server.cwd ?? '',
+    registryUrl: server.registryUrl ?? '',
+    dxtPath: server.dxtPath ?? '',
+    timeout: server.timeout,
+    longRunning: Boolean(server.longRunning),
+    disabledTools: [...new Set(server.disabledTools)].sort(),
+    disabledAutoApproveTools: [...new Set(server.disabledAutoApproveTools)].sort(),
+    description: server.description ?? '',
+    provider: server.provider ?? '',
+    providerUrl: server.providerUrl ?? '',
+    logoUrl: server.logoUrl ?? '',
+    tags: server.tags ?? [],
+    dxtVersion: server.dxtVersion ?? '',
+    reference: server.reference ?? '',
+    searchKey: server.searchKey ?? '',
+    configSample: server.configSample,
+    shouldConfig: Boolean(server.shouldConfig)
+  }
+}
+
+function isSameImportedMcpServerConfig(existing: CreateMcpServerDto, candidate: CreateMcpServerDto): boolean {
+  return (
+    existing.installSource !== 'builtin' &&
+    existing.type !== 'inMemory' &&
+    isEqual(importedConfig(existing), importedConfig(candidate))
+  )
+}
+
+type ImportReplay = { payloadKey: string; servers: McpServer[] }
+const MAX_IMPORT_REPLAYS = 64
+
 export class McpServerService {
+  private readonly importReplayByDb = new WeakMap<DbType, Map<string, ImportReplay>>()
   private readonly _onChanged = new Emitter<string>()
   readonly onChanged = this._onChanged.event
 
@@ -194,31 +237,38 @@ export class McpServerService {
   }
 
   findByConfig(config: CreateMcpServerDto): McpServer | undefined {
-    return this.findByConfigTx(this.db, config)
+    return this.findByNameTx(this.db, config.name).find((server) => isSameConnectionConfig(server, config))
   }
 
-  private findByConfigTx(tx: DbOrTx, config: CreateMcpServerDto): McpServer | undefined {
+  private findByNameTx(tx: DbOrTx, name: string): McpServer[] {
     return this.selectWithComponent(tx)
-      .where(eq(mcpServerTable.name, config.name))
+      .where(eq(mcpServerTable.name, name))
       .orderBy(asc(mcpServerTable.createdAt), asc(mcpServerTable.id))
       .all()
       .map((row) => rowToMcpServer(row.server, row.component))
-      .find((server) => isSameMcpServerConfig(server, config))
   }
 
-  importMany(dtos: CreateMcpServerDto[]): McpServer[] {
-    return application.get('DbService').withWriteTx((tx) => {
+  private findDuplicateImportTx(tx: DbOrTx, dto: CreateMcpServerDto, byName: Map<string, CreateMcpServerDto[]>) {
+    const previous = byName.get(dto.name) ?? this.findByNameTx(tx, dto.name)
+    const duplicate = previous.find((server) => isSameImportedMcpServerConfig(server, dto))
+    previous.push(dto)
+    byName.set(dto.name, previous)
+    return duplicate
+  }
+
+  importMany(dtos: CreateMcpServerDto[], { idempotencyKey }: { idempotencyKey?: string } = {}): McpServer[] {
+    const db = this.db
+    const payloadKey = idempotencyKey && JSON.stringify(dtos)
+    const replays = this.importReplayByDb.get(db)
+    const replay = idempotencyKey ? replays?.get(idempotencyKey) : undefined
+    const servers = application.get('DbService').withWriteTx((tx) => {
+      if (replay && replay.payloadKey === payloadKey) return replay.servers
       for (const dto of dtos) this.validateName(dto.name)
 
       const duplicates = new Set<string>()
       const byName = new Map<string, CreateMcpServerDto[]>()
       for (const dto of dtos) {
-        const previous = byName.get(dto.name) ?? []
-        if (this.findByConfigTx(tx, dto) || previous.some((server) => isSameMcpServerConfig(server, dto))) {
-          duplicates.add(dto.name)
-        }
-        previous.push(dto)
-        byName.set(dto.name, previous)
+        if (this.findDuplicateImportTx(tx, dto, byName)) duplicates.add(dto.name)
       }
 
       if (duplicates.size) {
@@ -231,15 +281,20 @@ export class McpServerService {
       }
 
       return dtos.map((dto) => {
-        const { sortOrder, isActive, ...rest } = sanitizeClientServerDto(dto)
-        const [row] = tx
-          .insert(mcpServerTable)
-          .values({ ...rest, sortOrder: sortOrder ?? 0, isActive: isActive ?? false })
-          .returning()
-          .all()
+        const [row] = tx.insert(mcpServerTable).values(sanitizeClientServerDto(dto)).returning().all()
         return rowToMcpServer(row)
       })
     })
+
+    // A timed-out IPC may still commit. Publish the result only after the transaction succeeds.
+    if (idempotencyKey && payloadKey && servers !== replay?.servers) {
+      const entries = replays ?? new Map<string, ImportReplay>()
+      entries.delete(idempotencyKey)
+      entries.set(idempotencyKey, { payloadKey, servers })
+      if (entries.size > MAX_IMPORT_REPLAYS) entries.delete(entries.keys().next().value!)
+      this.importReplayByDb.set(db, entries)
+    }
+    return servers
   }
 
   /**

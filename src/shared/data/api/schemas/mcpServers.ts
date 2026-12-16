@@ -59,7 +59,8 @@ export const CreateMcpServerSchema = McpServerSchema.pick(MCP_SERVER_MUTABLE_FIE
 export type CreateMcpServerDto = z.infer<typeof CreateMcpServerSchema>
 
 export const ImportMcpServersSchema = z.strictObject({
-  servers: z.array(CreateMcpServerSchema).min(1)
+  servers: z.array(CreateMcpServerSchema).min(1),
+  idempotencyKey: z.string().min(1).max(128).optional()
 })
 export type ImportMcpServersDto = z.infer<typeof ImportMcpServersSchema>
 

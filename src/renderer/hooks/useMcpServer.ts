@@ -27,7 +27,10 @@ export const useMcpServers = (query?: ListMcpServersQuery, options: { enabled?: 
   })
 
   const importMcpServers = useCallback(
-    (servers: CreateMcpServerDto[]) => importTrigger({ body: { servers } }),
+    (servers: CreateMcpServerDto[]) => {
+      const idempotencyKey = crypto.randomUUID()
+      return importTrigger({ body: { servers, idempotencyKey } })
+    },
     [importTrigger]
   )
 

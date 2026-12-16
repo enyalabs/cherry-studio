@@ -11,7 +11,6 @@ import { useMcpServers } from '@renderer/hooks/useMcpServer'
 import { getBuiltInMcpServerDescriptionLabelKey } from '@renderer/i18n/label'
 import { toast } from '@renderer/services/toast'
 import { formatErrorMessageWithPrefix } from '@renderer/utils/error'
-import { createMcpServersSequentially } from '@renderer/utils/mcpServerDraft'
 import { toFeaturedMcpId } from '@renderer/utils/resourceCatalog'
 import type { CreateMcpServerDto } from '@shared/data/api/schemas/mcpServers'
 import type { McpServerPreset } from '@shared/data/presets/mcpServers'
@@ -103,7 +102,7 @@ export function McpCapabilityList({
   ]
 
   const createServers = async (dtos: CreateMcpServerDto[]): Promise<McpServer[]> => {
-    const created = await (importMcpServers?.(dtos) ?? createMcpServersSequentially(dtos, addMcpServer))
+    const created = await importMcpServers(dtos)
     setImportOpen(false)
     toast.success(t('settings.mcp.addSuccess'))
     bind(created.map((server) => server.id))

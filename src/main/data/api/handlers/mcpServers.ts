@@ -40,7 +40,10 @@ export const mcpServerHandlers: HandlersFor<McpServerSchemas> = {
   },
 
   '/mcp-servers/import': {
-    POST: async ({ body }) => mcpServerService.importMany(ImportMcpServersSchema.parse(body).servers)
+    POST: async ({ body }) => {
+      const { servers, idempotencyKey } = ImportMcpServersSchema.parse(body)
+      return mcpServerService.importMany(servers, { idempotencyKey })
+    }
   },
 
   '/mcp-servers/install-preset': {
