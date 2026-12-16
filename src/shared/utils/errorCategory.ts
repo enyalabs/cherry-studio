@@ -190,11 +190,215 @@ export function isProxyErrorMessage(message: string): boolean {
   )
 }
 
-export function isDashScopeModerationError(msg: string): boolean {
+const QUOTE_PAIRS = new Map([
+  ['"', '"'],
+  ["'", "'"],
+  ['`', '`'],
+  ['“', '”'],
+  ['‘', '’']
+])
+
+const JSON_ENVELOPE_PREFIX =
+  /^\s*(?:data:[ \t]*|(?:(?:(?:compaction|summarization) failed|api error|error code|ai_apicallerror|error):\s*)*(?:http(?:\/\d+(?:\.\d+)?)?\s+)?[45]\d{2}(?:\s*[-:]\s*|\s+)|(?:ai_apicallerror|error):\s*)(?=[{[])/i
+
+const PARAMETER_VALIDATION_DIAGNOSTIC_PATTERN =
+  /\b(?:invalid|unknown|unsupported|unexpected|unrecognized)\s+(?:(?:request\s+)?(?:value|parameter|param|argument|field|name)\b|["'`“‘][^\s"'`”’]+["'`”’]\s+value\b)|\b(?:invalid_value|invalid_parameter)\b/i
+
+const PARAMETER_VALIDATION_CODE_PATTERN = /^(?:invalid_value|invalid_parameter)$/i
+
+const SKIPPED_CONTENT_JSON_KEYS = new Set([
+  'id',
+  'request_id',
+  'requestid',
+  'model',
+  'object',
+  'param',
+  'parameter',
+  'loc',
+  'input',
+  'input_value',
+  'value',
+  'received',
+  'actual',
+  'requestbody',
+  'requestbodyvalues'
+])
+
+const MAX_CONTENT_JSON_DEPTH = 5
+
+function maskQuotedSpans(text: string, maskSingleToken: boolean): string {
+  // Cache nested quote matches so unmatched outer quotes never rescan the tail.
+  const ends = new Map<number, number>()
+  let result = ''
+  let start = 0
+
+  for (let i = 0; i < text.length; i++) {
+    const open = text[i]
+    if (open === '\\' && i + 1 < text.length) {
+      i++
+      continue
+    }
+    const close = QUOTE_PAIRS.get(open)
+    if (!close) continue
+    const single = open === "'" || open === '‘'
+    if (single && i > 0 && /\w/.test(text[i - 1])) continue
+
+    if (!ends.has(i)) {
+      const stack = [i]
+      for (let j = i + 1; j < text.length; j++) {
+        if (text[j] === '\\' && j + 1 < text.length) {
+          j++
+          continue
+        }
+        if (text[j] === close) {
+          if (single && /\w/.test(text[j - 1]) && /\w/.test(text[j + 1] ?? '')) continue
+          const openIndex = stack.pop()
+          if (openIndex !== undefined) ends.set(openIndex, j)
+          if (!stack.length) break
+        } else if (text[j] === open && !(single && /\w/.test(text[j - 1]))) {
+          stack.push(j)
+        }
+      }
+      for (const unmatched of stack) ends.set(unmatched, -1)
+    }
+
+    const end = ends.get(i) ?? -1
+    if (end === -1) continue
+    if (maskSingleToken || /\s/.test(text.slice(i + 1, end))) {
+      result += `${text.slice(start, i + 1)}_${close}`
+      start = end + 1
+    }
+    i = end
+  }
+
+  return result + text.slice(start)
+}
+
+function maskProseForContentCheck(text: string, hasParameterValidationCode = false): string {
+  const multiMasked = maskQuotedSpans(text, false)
+  if (hasParameterValidationCode || PARAMETER_VALIDATION_DIAGNOSTIC_PATTERN.test(multiMasked)) {
+    return maskQuotedSpans(text, true)
+  }
+  return multiMasked
+}
+
+function tryParseJsonEnvelope(text: string): { prefix: string; parsed: unknown } | undefined {
+  const trimmed = text.trim()
+  let prefix = ''
+  let candidate = trimmed
+
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+    const match = JSON_ENVELOPE_PREFIX.exec(trimmed)
+    if (!match) return undefined
+    prefix = match[0]
+    candidate = trimmed.slice(prefix.length)
+  }
+
+  if (!candidate.startsWith('{') && !candidate.startsWith('[')) return undefined
+  try {
+    return { prefix, parsed: JSON.parse(candidate) }
+  } catch {
+    return undefined
+  }
+}
+
+function collectJsonContentText(
+  value: unknown,
+  out: string[],
+  depth: number,
+  hasParameterValidationCode: boolean,
+  key?: string
+): void {
+  if (depth > MAX_CONTENT_JSON_DEPTH) return
+  if (typeof value === 'string') {
+    if (depth < MAX_CONTENT_JSON_DEPTH) {
+      const nested = tryParseJsonEnvelope(value)
+      if (nested) {
+        const maskedPrefix = nested.prefix
+          ? maskProseForContentCheck(nested.prefix, hasParameterValidationCode).trim()
+          : ''
+        if (maskedPrefix) out.push(maskedPrefix)
+        collectJsonContentText(nested.parsed, out, depth + 1, hasParameterValidationCode)
+        return
+      }
+    }
+    const masked = maskProseForContentCheck(value, hasParameterValidationCode)
+    if (!masked) return
+    if (key === 'code' || key === 'type') {
+      out.push(`"${key}":"${masked}"`)
+    } else if (masked.trim() === 'data_inspection_failed') {
+      out.push(`: ${masked}`)
+    } else {
+      out.push(masked)
+    }
+    return
+  }
+
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectJsonContentText(item, out, depth + 1, hasParameterValidationCode)
+    }
+    return
+  }
+
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    const nextHasCode =
+      hasParameterValidationCode ||
+      [record.code, record.type].some(
+        (entry) => typeof entry === 'string' && PARAMETER_VALIDATION_CODE_PATTERN.test(entry.trim())
+      )
+    for (const [entryKey, entryValue] of Object.entries(record)) {
+      const lowerKey = entryKey.toLowerCase()
+      if (SKIPPED_CONTENT_JSON_KEYS.has(lowerKey)) continue
+      collectJsonContentText(entryValue, out, depth + 1, nextHasCode, lowerKey)
+    }
+  }
+}
+
+function normalizeContentClassificationText(msg: string): string {
+  const whole = tryParseJsonEnvelope(msg)
+  if (whole) {
+    const out: string[] = []
+    if (whole.prefix) out.push(maskProseForContentCheck(whole.prefix).trim())
+    collectJsonContentText(whole.parsed, out, 0, false)
+    return out.filter(Boolean).join('\n')
+  }
+
+  if (!msg.includes('\n')) return maskProseForContentCheck(msg)
+
+  const out: string[] = []
+  let proseLines: string[] = []
+  const flushProse = () => {
+    if (!proseLines.length) return
+    out.push(maskProseForContentCheck(proseLines.join('\n')))
+    proseLines = []
+  }
+
+  for (const line of msg.split(/\r?\n/)) {
+    const lineEnvelope = tryParseJsonEnvelope(line)
+    if (lineEnvelope) {
+      flushProse()
+      if (lineEnvelope.prefix) out.push(maskProseForContentCheck(lineEnvelope.prefix).trim())
+      collectJsonContentText(lineEnvelope.parsed, out, 0, false)
+    } else {
+      proseLines.push(line)
+    }
+  }
+  flushProse()
+
+  return out.filter(Boolean).join('\n')
+}
+
+function isDashScopeModerationContent(contentMsg: string): boolean {
   return (
-    /\binput text data may contain inappropriate content\b/.test(msg) ||
-    /(?:^|"(?:code|type)\\?"\s*:\s*\\?")data_inspection_failed(?=$|\\?")/m.test(msg)
+    /\binput text data may contain inappropriate content\b/.test(contentMsg) ||
+    /(?:^|"(?:code|type)\\?"\s*:\s*\\?")data_inspection_failed(?=$|\\?")/m.test(contentMsg)
   )
+}
+
+export function isDashScopeModerationError(msg: string): boolean {
+  return isDashScopeModerationContent(normalizeContentClassificationText(msg.toLowerCase()))
 }
 
 export interface ErrorCategoryInput {
@@ -339,25 +543,28 @@ export function classifyErrorCategory({ text, status, finishReason }: ErrorCateg
   }
 
   // Content filter signals are provider-specific and do not consistently use HTTP 400.
+  const contentMsg = normalizeContentClassificationText(msg)
   if (
-    msg.includes('content_filter') ||
-    msg.includes('content_policy') ||
-    msg.includes('content_policy_violation') ||
-    /safety(?![_ ]?settings?\b)/.test(msg) ||
+    contentMsg.includes('content_filter') ||
+    contentMsg.includes('content_policy') ||
+    contentMsg.includes('content_policy_violation') ||
+    /safety(?![_ ]?settings?\b)/.test(contentMsg) ||
     // Bare `safety_settings` / `safety settings` usually names a rejected request field;
     // match only explicit request/response block declarations (optional reason or request id).
-    /\b(?:request|response) was blocked due to safety[_ ]settings(?:\.?(?:$|"\s*[,}]| \(request id:)|:)/m.test(msg) ||
-    msg.includes('prohibited_content') ||
-    msg.includes('responsible_ai') ||
-    msg.includes('output_blocked') ||
-    isDashScopeModerationError(msg) ||
-    msg.includes('finishreason: safety') ||
-    msg.includes('"safety"') ||
-    msg.includes('recitation') ||
-    msg.includes('blocked by safety') ||
-    msg.includes('inappropriate input/output rejected for security reasons') ||
-    /\bcontent exists risk\b/.test(msg) ||
-    /\bblocked by (?:our |the )?content filter(?:ing)?\b/.test(msg)
+    /\b(?:request|response) was blocked due to safety[_ ]settings(?:\.?(?:$|"\s*[,}]| \(request id:)|:)/m.test(
+      contentMsg
+    ) ||
+    contentMsg.includes('prohibited_content') ||
+    contentMsg.includes('responsible_ai') ||
+    contentMsg.includes('output_blocked') ||
+    isDashScopeModerationContent(contentMsg) ||
+    contentMsg.includes('finishreason: safety') ||
+    contentMsg.includes('"safety"') ||
+    contentMsg.includes('recitation') ||
+    contentMsg.includes('blocked by safety') ||
+    contentMsg.includes('inappropriate input/output rejected for security reasons') ||
+    /\bcontent exists risk\b/.test(contentMsg) ||
+    /\bblocked by (?:our |the )?content filter(?:ing)?\b/.test(contentMsg)
   ) {
     return 'content'
   }

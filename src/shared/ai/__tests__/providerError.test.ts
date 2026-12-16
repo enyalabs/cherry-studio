@@ -379,6 +379,34 @@ describe('SenseNova security rejection', () => {
       providerErrorCategory: 'bad_request'
     })
   })
+
+  it('keeps an HTTP 400 parameter error quoting the SenseNova refusal sentence as bad_request (#28022)', () => {
+    const diagnostic = `Invalid value for 'response_format': "${providerMessage}"`
+    const error = new APICallError({
+      message: 'Bad Request',
+      url: 'https://api.example.invalid/v1/chat/completions',
+      requestBodyValues: {},
+      statusCode: 400,
+      responseBody: JSON.stringify({
+        error: {
+          message: diagnostic,
+          type: 'invalid_request_error',
+          param: 'response_format',
+          code: 'invalid_value'
+        }
+      }),
+      isRetryable: false
+    })
+
+    const serialized = serializeNestedProviderError(error)
+    expect(serialized).toMatchObject({
+      message: diagnostic,
+      statusCode: 400,
+      providerErrorCategory: 'bad_request'
+    })
+    const failure = toExecutionFailure(serialized as SerializedError, 'openai-compatible::model')
+    expect(failure.failure?.reasonCode).not.toBe('content_filter')
+  })
 })
 
 // These cases catch payload echoes and false diagnoses before evidence is discarded.
@@ -483,6 +511,48 @@ describe('response processing diagnostics', () => {
       const text = getSafeProviderErrorMessage({ responseBody })
       expect(text).toContain(sentence)
       expect(text).not.toContain('secret-token')
+    })
+
+    it('keeps HTTP 400 invalid_parameter echoing DashScope moderation wording as bad_request (#28032)', () => {
+      const diagnostic = `Invalid value for 'response_format': "${sentence}"`
+      const error = wrapper({
+        message: 'Bad Request',
+        statusCode: 400,
+        responseBody: JSON.stringify({
+          error: {
+            message: diagnostic,
+            type: 'invalid_request_error',
+            param: 'response_format',
+            code: 'invalid_parameter'
+          }
+        })
+      })
+
+      expect(serializeNestedProviderError(error)).toMatchObject({
+        message: diagnostic,
+        providerErrorCategory: 'bad_request',
+        statusCode: 400
+      })
+    })
+
+    it('ignores data-framed invalid_parameter echoing DashScope moderation wording', () => {
+      const frameInvalidParam = `data: ${JSON.stringify({
+        error: {
+          code: 'invalid_parameter',
+          message: `Invalid value for 'response_format': "${sentence}"`
+        }
+      })}`
+
+      expect(getSafeProviderErrorMessage({ responseBody: frameInvalidParam })).toBe('')
+      expect(
+        serializeNestedProviderError(
+          wrapper({ message: 'Bad Request', statusCode: 400, responseBody: frameInvalidParam })
+        )
+      ).toMatchObject({
+        message: 'Bad Request',
+        providerErrorCategory: 'bad_request',
+        statusCode: 400
+      })
     })
   })
 
